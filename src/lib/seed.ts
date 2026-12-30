@@ -12,7 +12,7 @@ const ACCOUNTS = [
   { name: "Ali Cashier", email: "cashier@restohub.local", password: "cashier123", role: "CASHIER" },
   { name: "Usman Kitchen", email: "kitchen@restohub.local", password: "kitchen123", role: "KITCHEN" },
 ];
-const SEED_VERSION = 5;
+const SEED_VERSION = 6;
 const CONTENT_TABLES = [
   "orderItem", "payment", "order", "recipeIngredient", "menuItem", "category",
   "inventoryItem", "diningTable", "customer", "staff", "notification", "activityLog",
@@ -57,6 +57,7 @@ async function init() {
       await ensureAccounts();
       await ensureTables();
       await ensureMenu();
+      await fillStockRandom();
     } else if (restaurant) {
       // One-time reset of the old demo dataset: wipe all content,
       // keep only the owner account, restore fresh default settings.
@@ -67,6 +68,7 @@ async function init() {
       await ensureAccounts();
       await ensureTables();
       await ensureMenu();
+      await fillStockRandom();
       await db.restaurant.update({ where: { id: RID }, data: { name: "RestoHub", currency: "PKR" } });
       const branches = await db.branch.findMany({ where: { restaurantId: RID } });
       if (branches.length === 0) await db.branch.create({ data: { restaurantId: RID, name: "Main Branch", isMain: true } });
@@ -82,6 +84,7 @@ async function init() {
       await ensureAccounts();
       await ensureTables();
       await ensureMenu();
+      await fillStockRandom();
     }
     if (again) await db.meta.update({ where: { id: "seed" }, data: { version: SEED_VERSION } });
     else await db.meta.create({ data: { id: "seed", version: SEED_VERSION } });
@@ -153,5 +156,30 @@ async function ensureMenu() {
     const m = await db.menuItem.create({ data: { restaurantId: RID, categoryId: catIds[cat], name, price, station, dietaryTags: tags, prepMinutes: prep, description } });
     for (const [ing, qty] of recipe)
       await db.recipeIngredient.create({ data: { menuItemId: m.id, inventoryItemId: inv[ing], quantity: qty } });
+  }
+}
+
+function randomStock(unit: string): number {
+  const u = (unit || "").toLowerCase();
+  const pick = (min: number, max: number, step: number) =>
+    min + step * Math.floor(Math.random() * ((max - min) / step + 1));
+  if (u === "pcs" || u === "pc" || u === "pieces") return pick(40, 200, 10);
+  if (u === "kg") return pick(15, 80, 5);
+  if (u === "l" || u === "litre" || u === "litres" || u === "liter" || u === "liters") return pick(10, 60, 5);
+  if (u.includes("pack")) return pick(20, 100, 10);
+  return pick(20, 100, 5);
+}
+
+async function fillStockRandom() {
+  // One-time (seed v6): fill random stock for items sitting at 0.
+  // Runs only during the v6 migration (version stamp prevents re-runs),
+  // so stock the owner later changes is never re-randomized/overwritten.
+  const items = await db.inventoryItem.findMany({ where: { restaurantId: RID } });
+  for (const item of items) {
+    if (item.stockQty && item.stockQty !== 0) continue;
+    const qty = randomStock(item.unit);
+    const data: Record<string, number> = { stockQty: qty };
+    if (!item.reorderLevel) data.reorderLevel = Math.max(1, Math.round(qty * 0.2));
+    await db.inventoryItem.update({ where: { id: item.id }, data });
   }
 }
