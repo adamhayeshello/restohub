@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db, RID, money, withBatch } from "@/lib/db";
 import { ensureSeed } from "@/lib/seed";
 import { currentUser, canAccess } from "@/lib/auth";
+import { estimateTimes, autoCompleteDue } from "@/lib/timing";
 
 const err = (m: string, s = 400) => NextResponse.json({ error: m }, { status: s });
 async function notify(type: string, title: string, body: string) {
@@ -67,7 +68,9 @@ async function handlePost(req: NextRequest) {
         const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
         const countToday = await db.order.count({ where: { restaurantId: RID, number: { startsWith: `${setting?.orderPrefix || "RH"}-${stamp}-` } } });
         const number = `${setting?.orderPrefix || "RH"}-${stamp}-${String(countToday + 1).padStart(4, "0")}`;
+        const est = estimateTimes(p.items.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })));
         const order = await db.order.create({ data: {
+          ...est,
           restaurantId: RID, number, channel: p.channel, tableId: p.tableId || null, customerId: p.customerId || null,
           status: "CONFIRMED", subtotal, discountType: p.discountType || null, discountValue: p.discountValue, discountAmount,
           taxRate, taxAmount, serviceCharge, total, note: p.note || null, createdByName: user.name,
@@ -147,7 +150,9 @@ async function handlePost(req: NextRequest) {
         const updated = await syncPayment(p.orderId);
         await notify("PAYMENT", (p.isRefund ? "Refund" : "Payment") + " — " + o.number, `Rs. ${Math.round(p.amount).toLocaleString()} via ${p.method}. Status: ${updated?.paymentStatus}.`);
         await log(user.name, p.isRefund ? "REFUND" : "PAYMENT", `${o.number} Rs.${Math.round(p.amount)} ${p.method}`);
-        return NextResponse.json({ ok: true, paymentStatus: updated?.paymentStatus, paidAmount: updated?.paidAmount });
+        await autoCompleteDue();
+        const after = await db.order.findUnique({ where: { id: p.orderId } });
+        return NextResponse.json({ ok: true, paymentStatus: updated?.paymentStatus, paidAmount: updated?.paidAmount, orderStatus: after?.status });
       }
       case "saveCategory": {
         if (!need("menu")) return err("Not allowed.", 403);

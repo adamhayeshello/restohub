@@ -2,13 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db, RID, money, withBatch } from "@/lib/db";
 import { ensureSeed } from "@/lib/seed";
+import { estimateTimes, autoCompleteDue } from "@/lib/timing";
 
 
 // Public customer ordering API — same database as the staff dashboard.
 export async function GET(req: NextRequest) {
   await ensureSeed();
+  await autoCompleteDue();
   // Safe public order tracking: only order facts, never customer name/phone.
-  const safeOrder = (o: any) => ({ id: o.id, number: o.number, status: o.status, paymentStatus: o.paymentStatus, total: o.total, channel: o.channel, tableName: o.table?.name || null, createdAt: o.createdAt, items: o.items.map((i: any) => ({ name: i.nameSnapshot, quantity: i.quantity, price: i.priceSnapshot, status: i.status })) });
+  const safeOrder = (o: any) => ({ id: o.id, number: o.number, status: o.status, paymentStatus: o.paymentStatus, total: o.total, channel: o.channel, tableName: o.table?.name || null, createdAt: o.createdAt, estimatedReadyAt: o.estimatedReadyAt || null, estimatedCompleteAt: o.estimatedCompleteAt || null, estimatedMinutes: o.estimatedMinutes || null, items: o.items.map((i: any) => ({ name: i.nameSnapshot, quantity: i.quantity, price: i.priceSnapshot, status: i.status })) });
   const orderIds = req.nextUrl.searchParams.get("orderIds");
   if (orderIds) {
     const ids = orderIds.split(",").filter(Boolean).slice(0, 5);
@@ -84,7 +86,9 @@ async function handlePost(req: NextRequest) {
   const countToday = await db.order.count({ where: { restaurantId: RID, number: { startsWith: `${setting?.orderPrefix || "RH"}-${stamp}-` } } });
   const number = `${setting?.orderPrefix || "RH"}-${stamp}-${String(countToday + 1).padStart(4, "0")}`;
   const noteParts = [d.channel === "DELIVERY" ? "Delivery: " + d.address : null, d.note || null].filter(Boolean).join(" | ");
+  const est = estimateTimes(d.items.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })));
   const order = await db.order.create({ data: {
+    ...est,
     restaurantId: RID, number, channel: d.channel === "DELIVERY" ? "DELIVERY" : d.channel,
     tableId: d.channel === "DINE_IN" ? d.tableId : null, customerId: customer.id,
     status: "CONFIRMED", subtotal, taxRate, taxAmount, serviceCharge, total,
@@ -104,5 +108,5 @@ async function handlePost(req: NextRequest) {
   if (d.channel === "DINE_IN" && d.tableId) await db.diningTable.update({ where: { id: d.tableId }, data: { status: "OCCUPIED" } });
   await db.notification.create({ data: { restaurantId: RID, type: "ORDER", title: "Online order " + number, body: `${d.name} (${d.phone}) — ${d.channel.replace("_", " ")} — Rs. ${Math.round(total).toLocaleString()}.` } });
   await db.activityLog.create({ data: { restaurantId: RID, actorName: d.name, action: "ONLINE_ORDER", detail: number } });
-  return NextResponse.json({ ok: true, orderId: order.id, number, total });
+  return NextResponse.json({ ok: true, orderId: order.id, number, total, ...est });
 }

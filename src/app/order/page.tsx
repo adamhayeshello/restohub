@@ -14,6 +14,8 @@ export default function OrderPage() {
   const [placing, setPlacing] = useState(false); const [error, setError] = useState("");
   const [placed, setPlaced] = useState<any>(null);
   const [recent, setRecent] = useState<any[]>([]);
+  const [, setTick] = useState(0);
+  useEffect(() => { const t = setInterval(() => setTick(x => x + 1), 30000); return () => clearInterval(t); }, []);
 
   const load = useCallback(async () => {
     const r = await fetch("/api/public", { cache: "no-store" });
@@ -113,6 +115,13 @@ export default function OrderPage() {
                     <ul className="mt-2 text-sm space-y-1 opacity-90">
                       {(o.items || []).map((i: any, k: number) => <li key={k} className="flex justify-between"><span>{i.quantity} × {i.name}</span><span>{rs(i.price * i.quantity)}</span></li>)}
                     </ul>
+                    {o.estimatedCompleteAt && (() => {
+                      const mins = Math.ceil((new Date(o.estimatedCompleteAt).getTime() - Date.now()) / 60000);
+                      const readyMins = o.estimatedReadyAt ? Math.ceil((new Date(o.estimatedReadyAt).getTime() - Date.now()) / 60000) : null;
+                      return <p className="mt-2 text-sm font-medium text-[#c9a86a]">{mins > 0
+                        ? `${readyMins !== null && readyMins > 0 ? `Ready in ~${readyMins} min · ` : ""}Completes in ~${mins} min (by ${new Date(o.estimatedCompleteAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})${o.paymentStatus === "PAID" ? " · Paid ✓ auto-completes" : " · Payment pending"}`
+                        : o.paymentStatus === "PAID" ? "Completing…" : "Time complete — awaiting payment. Please pay at the counter."}</p>;
+                    })()}
                     <p className="mt-2 text-sm flex flex-wrap justify-between gap-2">
                       <span>{o.channel === "DINE_IN" ? `Dine in${o.tableName ? " · Table " + o.tableName : ""}` : o.channel === "DELIVERY" ? "Delivery" : "Takeaway"}{o.createdAt ? " · " + new Date(o.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}</span>
                       <b>Total {rs(o.total)}</b>

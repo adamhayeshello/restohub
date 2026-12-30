@@ -2,10 +2,12 @@ import { NextResponse } from "next/server";
 import { db, RID } from "@/lib/db";
 import { ensureSeed } from "@/lib/seed";
 import { currentUser } from "@/lib/auth";
+import { autoCompleteDue } from "@/lib/timing";
 export async function GET() {
   await ensureSeed();
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
+  await autoCompleteDue();
   const [setting, categories, menuItems, tables, customers, inventory, staff, orders, payments, notifications, activity] = await Promise.all([
     db.setting.findUnique({ where: { restaurantId: RID } }),
     db.category.findMany({ where: { restaurantId: RID, isActive: true }, orderBy: { sortOrder: "asc" } }),
