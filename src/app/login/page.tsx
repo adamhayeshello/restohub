@@ -36,10 +36,6 @@ export default function LoginPage() {
           {error && <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
           <button disabled={isSubmitting} className="w-full rounded-xl bg-amber-600 py-3 text-sm font-bold text-white hover:bg-amber-700 disabled:opacity-50">{isSubmitting ? "Signing in…" : "Sign in"}</button>
         </form>
-        <p className="mt-5 rounded-xl bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900">
-          Local demo logins — Owner: owner@restohub.local / owner123 · Manager: manager@restohub.local / manager123 ·
-          Cashier: cashier@restohub.local / cashier123 · Kitchen: kitchen@restohub.local / kitchen123
-        </p>
       </motion.div>
     </div>
   );

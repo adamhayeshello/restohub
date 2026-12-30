@@ -51,7 +51,7 @@ export default function Shell({ children }: { children: ReactNode }) {
     <div className="flex h-full flex-col bg-[#221610] text-amber-50">
       <div className="flex items-center gap-3 px-5 py-5">
         <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-600"><UtensilsCrossed size={20} /></div>
-        <div><p className="font-bold leading-tight">RestoHub</p><p className="text-[11px] text-amber-200/60">Restaurant OS · Demo data</p></div>
+        <div><p className="font-bold leading-tight">RestoHub</p><p className="text-[11px] text-amber-200/60">Restaurant OS</p></div>
         <button className="ml-auto lg:hidden" onClick={() => setOpen(false)} aria-label="Close menu"><X size={20} /></button>
       </div>
       <nav className="flex-1 overflow-y-auto px-3 pb-4 space-y-1">
@@ -90,7 +90,6 @@ export default function Shell({ children }: { children: ReactNode }) {
               </div>
             )}
           </div>
-          <span className="hidden sm:inline rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200 px-3 py-1 text-[11px] font-bold">DEMO DATA</span>
           <button onClick={() => setDark(!dark)} className="rounded-full border border-amber-900/15 dark:border-white/15 p-2" aria-label="Toggle theme">{dark ? <Sun size={17} /> : <Moon size={17} />}</button>
           <Link href="/notifications" className="relative rounded-full border border-amber-900/15 dark:border-white/15 p-2" aria-label="Notifications">
             <Bell size={17} />{unread > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 text-[10px] font-bold text-white">{unread}</span>}

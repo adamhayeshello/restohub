@@ -20,7 +20,9 @@ export async function GET(req: NextRequest) {
     db.diningTable.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }),
   ]);
   return NextResponse.json({
-    restaurantName: setting?.restaurantName || "RestoHub Demo Restaurant",
+    restaurantName: setting?.restaurantName || "RestoHub",
+    taxEnabled: !!setting?.taxEnabled, taxRate: setting?.taxEnabled ? setting.taxRate : 0,
+    serviceChargeRate: setting?.serviceChargeRate || 0, receiptFooter: setting?.receiptFooter || "",
     currency: setting?.currency || "PKR",
     categories: categories.map((c: any) => ({ id: c.id, name: c.name })),
     menuItems: menuItems.map((m: any) => ({ id: m.id, name: m.name, price: m.price, categoryId: m.categoryId, description: m.description, dietaryTags: m.dietaryTags, prepMinutes: m.prepMinutes })),
@@ -51,6 +53,7 @@ async function handlePost(req: NextRequest) {
   // Customer record: reuse by phone, else create — shows in dashboard Customers.
   let customer = await db.customer.findUnique({ where: { phone: d.phone } });
   if (!customer) customer = await db.customer.create({ data: { restaurantId: RID, name: d.name, phone: d.phone, notes: d.address || null } });
+  else if (customer.name !== d.name) customer = await db.customer.update({ where: { id: customer.id }, data: { name: d.name } });
 
   const subtotal = money(d.items.reduce((s, i) => s + byId[i.menuItemId].price * i.quantity, 0));
   const taxRate = setting?.taxEnabled ? setting.taxRate : 0;
@@ -75,6 +78,7 @@ async function handlePost(req: NextRequest) {
     for (const r of recipe) {
       const next = Math.max(0, money(r.inventoryItem.stockQty - r.quantity * it.quantity));
       await db.inventoryItem.update({ where: { id: r.inventoryItemId }, data: { stockQty: next } });
+      if (next <= r.inventoryItem.reorderLevel) await db.notification.create({ data: { restaurantId: RID, type: "STOCK", title: "Low stock: " + r.inventoryItem.name, body: `${r.inventoryItem.name} is at ${next} ${r.inventoryItem.unit} (reorder level ${r.inventoryItem.reorderLevel}).` } });
     }
   }
   if (d.channel === "DINE_IN" && d.tableId) await db.diningTable.update({ where: { id: d.tableId }, data: { status: "OCCUPIED" } });

@@ -50,7 +50,7 @@ function POS() {
     } catch { /* toast */ } finally { setBusy(false); }
   };
   return (
-    <Page title="Point of Sale" sub="Dine-in and takeaway · prices in PKR · demo menu">
+    <Page title="Point of Sale" sub="Dine-in and takeaway · live menu and prices">
       <div className="grid gap-4 xl:grid-cols-[1fr_380px]">
         <div>
           <div className="mb-3 flex flex-wrap gap-2">

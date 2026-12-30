@@ -55,14 +55,14 @@ function Dashboard() {
   const lowStock = (data?.inventory || []).filter((i: any) => i.stockQty <= i.reorderLevel);
   const liveOrders = active.filter((o: any) => filter === "All" || o.status === filter.toUpperCase());
   const kpis = [
-    { label: "Today's Sales", value: salesToday, prefix: "Rs. ", icon: TrendingUp, note: "Demo data · PKR" },
-    { label: "Orders Today", value: todayOrders.length, prefix: "", icon: ReceiptText, note: "Dine-in + takeaway" },
+    { label: "Today's Sales", value: salesToday, prefix: "Rs. ", icon: TrendingUp, note: "Live · " + (data?.setting?.currency || "PKR") },
+    { label: "Orders Today", value: todayOrders.length, prefix: "", icon: ReceiptText, note: "Dine-in, takeaway + online" },
     { label: "Active Orders", value: active.length, prefix: "", icon: Flame, note: "In kitchen / serving" },
     { label: "Tables Occupied", value: occupied, prefix: "", suffix: ` / ${(data?.tables || []).length}`, icon: Armchair, note: "Live floor status" },
   ];
   const colors = ["#d97706", "#059669", "#2563eb", "#9333ea", "#dc2626", "#0891b2"];
   return (
-    <Page title={`Welcome back, ${data?.user?.name?.split(" ")[0] || ""}`} sub={`${data?.setting?.restaurantName || "RestoHub"} · ${new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })} · Demo data`}
+    <Page title={`Welcome back, ${data?.user?.name?.split(" ")[0] || ""}`} sub={`${data?.setting?.restaurantName || "RestoHub"} · ${new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}`}
       actions={<Link href="/pos" className="rounded-xl bg-amber-600 px-4 py-2.5 text-sm font-bold text-white hover:bg-amber-700 inline-flex items-center gap-2"><Plus size={16} /> New Order</Link>}>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {kpis.map((k, i) => (
@@ -90,7 +90,7 @@ function Dashboard() {
         </div>
         <div className={`${card} p-5`}>
           <h2 className="mb-3 font-bold">Sales by Category</h2>
-          {donut.length === 0 ? <Empty title="No sales yet" body="Place an order from POS to see category sales." /> : (
+          {donut.length === 0 ? <Empty title="No sales yet" body="Category sales appear here after your first order." /> : (
             <>
               <div className="h-48"><ResponsiveContainer width="100%" height="100%">
                 <PieChart><Pie data={donut} dataKey="value" innerRadius={52} outerRadius={78} paddingAngle={2} animationDuration={900}>
@@ -107,12 +107,12 @@ function Dashboard() {
         <div className={`${card} p-5 xl:col-span-2`}>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><h2 className="font-bold">Live Orders</h2>
             <Pills options={["All", "Confirmed", "Preparing", "Ready", "Served"]} value={filter} onChange={setFilter} /></div>
-          {liveOrders.length === 0 ? <Empty title="No live orders" body="New POS orders will slide in here." /> : (
+          {liveOrders.length === 0 ? <Empty title="No live orders" body="New POS and online orders will slide in here." /> : (
             <AnimatedList>{liveOrders.map((o: any, i: number) => (
               <AnimatedItem key={o.id} index={i}>
                 <Link href="/orders" className="flex flex-wrap items-center gap-3 rounded-2xl border border-amber-900/10 dark:border-white/10 bg-amber-50/60 dark:bg-white/5 px-4 py-3 hover:bg-amber-50 dark:hover:bg-white/10">
                   <div className="min-w-0 flex-1"><p className="font-bold text-sm">{o.number}</p>
-                    <p className="truncate text-xs opacity-60">{o.channel === "DINE_IN" ? `Table ${o.table?.name || "—"}` : "Takeaway"} · {o.items.map((it: any) => `${it.quantity}× ${it.nameSnapshot}`).join(", ")}</p></div>
+                    <p className="truncate text-xs opacity-60">{o.channel === "DINE_IN" ? `Table ${o.table?.name || "—"}` : o.channel === "DELIVERY" ? "Delivery" : "Takeaway"} · {o.items.map((it: any) => `${it.quantity}× ${it.nameSnapshot}`).join(", ")}</p></div>
                   <Pill value={o.status} /><Pill value={o.paymentStatus} /><b className="text-sm">{fmtPKR(o.total)}</b>
                 </Link>
               </AnimatedItem>
@@ -133,14 +133,14 @@ function Dashboard() {
           </div>
           <div className={`${card} p-5`}>
             <h2 className="mb-3 flex items-center gap-2 font-bold"><AlertTriangle size={17} className="text-amber-600" /> Low Stock</h2>
-            {lowStock.length === 0 ? <p className="text-sm opacity-60">All stock levels are healthy.</p> : lowStock.map((i: any) => (
+            {(data?.inventory || []).length === 0 ? <p className="text-sm opacity-60">No inventory items yet. Add stock in Inventory.</p> : lowStock.length === 0 ? <p className="text-sm opacity-60">All stock levels are healthy.</p> : lowStock.map((i: any) => (
               <div key={i.id} className="flex justify-between py-1.5 text-sm"><span>{i.name}</span><b className="text-red-600">{i.stockQty} {i.unit}</b></div>
             ))}
             <Link href="/inventory" className="mt-2 inline-block text-sm font-semibold text-amber-700 dark:text-amber-300">Open Inventory →</Link>
           </div>
           <div className={`${card} p-5`}>
             <h2 className="mb-3 font-bold">Recent Activity</h2>
-            {(data?.activity || []).slice(0, 6).map((a: any) => (
+            {(data?.activity || []).length === 0 ? <p className="text-sm opacity-60">No activity yet. Orders and actions will appear here.</p> : (data?.activity || []).slice(0, 6).map((a: any) => (
               <div key={a.id} className="border-b border-amber-900/5 dark:border-white/5 py-2 text-sm last:border-0">
                 <p>{a.detail}</p><p className="text-xs opacity-50">{a.actorName || "System"} · {new Date(a.createdAt).toLocaleString("en-GB")}</p>
               </div>

@@ -34,7 +34,10 @@ export default function OrderPage() {
     cat === "All" || data.categories.find((c: any) => c.id === m.categoryId)?.name === cat), [data, cat]);
   const cartLines = Object.entries(cart).filter(([, q]) => q > 0)
     .map(([id, q]) => ({ item: data?.menuItems.find((m: any) => m.id === id), q })).filter(l => l.item);
-  const total = cartLines.reduce((s, l) => s + l.item.price * l.q, 0);
+  const subtotal = cartLines.reduce((s, l) => s + l.item.price * l.q, 0);
+  const taxAmount = Math.round(subtotal * (data?.taxRate || 0)) / 100;
+  const serviceCharge = Math.round(subtotal * (data?.serviceChargeRate || 0)) / 100;
+  const total = subtotal + taxAmount + serviceCharge;
   const setQty = (id: string, q: number) => setCart(c => ({ ...c, [id]: Math.max(0, q) }));
 
   async function place() {
@@ -80,6 +83,7 @@ export default function OrderPage() {
                   <h2 className="font-serif text-lg leading-snug">{m.name}</h2>
                   <span className="font-semibold text-[#8a5a1e] whitespace-nowrap">{rs(m.price)}</span>
                 </div>
+                {m.description && <p className="text-sm text-[#6b5844] mt-1">{m.description}</p>}
                 {m.dietaryTags && <p className="text-xs text-[#8a7a5f] mt-1">{m.dietaryTags} · ~{m.prepMinutes} min</p>}
                 <div className="mt-3 flex items-center justify-between">
                   <span className="text-xs text-[#8a7a5f]">{data.categories.find((c: any) => c.id === m.categoryId)?.name}</span>
@@ -96,7 +100,7 @@ export default function OrderPage() {
               </article>
             ))}
           </div>
-          {items.length === 0 && <p className="text-center py-10 text-[#8a7a5f]">No items in this category right now.</p>}
+          {items.length === 0 && <div className="text-center py-14"><p className="font-serif text-2xl">Menu is being set up</p><p className="mt-2 text-sm text-[#8a7a5f]">{(data.menuItems || []).length === 0 ? "No dishes are available yet — please check back soon." : "No items in this category right now."}</p></div>}
         </section>
 
         <aside className="bg-white rounded-2xl border border-[#e9dcc3] p-5 shadow-sm lg:sticky lg:top-4">
@@ -118,7 +122,12 @@ export default function OrderPage() {
                 : <ul className="mt-3 space-y-2 text-sm">{cartLines.map(l => (
                     <li key={l.item.id} className="flex justify-between gap-2"><span>{l.q} × {l.item.name}</span><span className="font-medium">{rs(l.item.price * l.q)}</span></li>))}
                   </ul>}
-              <div className="border-t border-dashed border-[#e3d5bd] mt-4 pt-3 flex justify-between font-semibold"><span>Total</span><span>{rs(total)}</span></div>
+              <div className="border-t border-dashed border-[#e3d5bd] mt-4 pt-3 space-y-1 text-sm">
+                <div className="flex justify-between"><span>Subtotal</span><span>{rs(subtotal)}</span></div>
+                {taxAmount > 0 && <div className="flex justify-between"><span>Tax ({data.taxRate}%)</span><span>{rs(taxAmount)}</span></div>}
+                {serviceCharge > 0 && <div className="flex justify-between"><span>Service charge ({data.serviceChargeRate}%)</span><span>{rs(serviceCharge)}</span></div>}
+                <div className="flex justify-between font-semibold text-base pt-1"><span>Total</span><span>{rs(total)}</span></div>
+              </div>
 
               <div className="grid grid-cols-3 gap-2 mt-5">
                 {[["DINE_IN", "Dine in"], ["TAKEAWAY", "Takeaway"], ["DELIVERY", "Delivery"]].map(([v, label]) => (
@@ -129,11 +138,11 @@ export default function OrderPage() {
               <div className="space-y-3 mt-4">
                 <input value={name} onChange={e => setName(e.target.value)} placeholder="Your name" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
                 <input value={phone} onChange={e => setPhone(e.target.value)} placeholder="Phone number" inputMode="tel" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
-                {channel === "DINE_IN" && (
+                {channel === "DINE_IN" && (data.tables.length === 0 ? <p className="text-sm text-[#8a7a5f]">No tables set up yet — choose takeaway or delivery.</p> : (
                   <select value={tableId} onChange={e => setTableId(e.target.value)} className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm bg-white">
                     <option value="">Select your table</option>
-                    {data.tables.map((t: any) => <option key={t.id} value={t.id}>Table {t.name} · {t.zone} · {t.seats} seats</option>)}
-                  </select>)}
+                    {data.tables.map((t: any) => <option key={t.id} value={t.id} disabled={t.status === "CLEANING"}>Table {t.name} · {t.zone} · {t.seats} seats · {t.status.toLowerCase()}</option>)}
+                  </select>))}
                 {channel === "DELIVERY" && (
                   <input value={address} onChange={e => setAddress(e.target.value)} placeholder="Delivery address" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />)}
                 <input value={note} onChange={e => setNote(e.target.value)} placeholder="Note (optional) — less spicy, extra cheese…" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />

@@ -66,7 +66,7 @@ export function ReceiptModal({ order, setting, onClose }: { order: any; setting:
         </div>
         <div className="my-3 border-t border-dashed" />
         <p className="text-center text-xs text-stone-500">{setting?.receiptFooter || "Thank you!"}</p>
-        <p className="text-center text-[10px] text-stone-400">Powered by RestoHub · Demo</p>
+        <p className="text-center text-[10px] text-stone-400">Powered by RestoHub</p>
       </div>
       <div className="mt-4 flex justify-end gap-2">
         <button className={btnGhost} onClick={onClose}>Close</button>

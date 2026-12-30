@@ -19,5 +19,5 @@ export async function GET() {
     db.notification.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 100 }),
     db.activityLog.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 30 }),
   ]);
-  return NextResponse.json({ user, setting, categories, menuItems, tables, customers, inventory, staff, orders, payments, notifications, activity, demo: true });
+  return NextResponse.json({ user, setting, categories, menuItems, tables, customers, inventory, staff, orders, payments, notifications, activity });
 }

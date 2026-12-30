@@ -12,7 +12,7 @@ const BLOB_PATH = "restohub/db.json";
 const useBlob = () => !!process.env.BLOB_READ_WRITE_TOKEN;
 type Row = Record<string, any>;
 type Store = Record<string, Row[]>;
-const TABLES = ["restaurant","branch","user","staff","category","menuItem","inventoryItem","recipeIngredient","diningTable","customer","order","orderItem","payment","notification","setting","activityLog"];
+const TABLES = ["meta","restaurant","branch","user","staff","category","menuItem","inventoryItem","recipeIngredient","diningTable","customer","order","orderItem","payment","notification","setting","activityLog"];
 const RELATIONS: Record<string, Record<string, { table: string; fk: string; many?: boolean }>> = {
   category: { items: { table: "menuItem", fk: "categoryId", many: true } },
   menuItem: { category: { table: "category", fk: "categoryId" }, recipe: { table: "recipeIngredient", fk: "menuItemId", many: true } },
@@ -154,7 +154,7 @@ function model(table: string) {
         diningTable: { seats: 4, zone: "Main Hall", status: "AVAILABLE", posX: 0, posY: 0, mergedWithId: null },
         order: { channel: "DINE_IN", status: "CONFIRMED", paymentStatus: "UNPAID", discountValue: 0, discountAmount: 0, taxRate: 0, taxAmount: 0, serviceCharge: 0, paidAmount: 0 },
         payment: { isRefund: false }, notification: { isRead: false },
-        setting: { restaurantName: "RestoHub Demo Restaurant", currency: "PKR", taxEnabled: false, taxRate: 5, serviceChargeRate: 0, receiptFooter: "Thank you for dining with us!", orderPrefix: "RH" },
+        setting: { restaurantName: "RestoHub", currency: "PKR", taxEnabled: false, taxRate: 5, serviceChargeRate: 0, receiptFooter: "Thank you for dining with us!", orderPrefix: "RH" },
       };
       const row: Row = { id: data.id || id(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...(defaults[table] || {}), ...rest };
       if (row.createdAt instanceof Date) row.createdAt = row.createdAt.toISOString();

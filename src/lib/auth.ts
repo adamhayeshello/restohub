@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { cookies } from "next/headers";
 import { db } from "./db";
-const SECRET = process.env.SESSION_SECRET || "restohub-local-demo-secret-change-in-production";
+const SECRET = process.env.SESSION_SECRET || "restohub-local-secret-change-in-production";
 const sign = (v: string) => crypto.createHmac("sha256", SECRET).update(v).digest("hex");
 export async function setSession(userId: string) {
   const c = await cookies();

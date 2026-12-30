@@ -12,7 +12,7 @@ function Settings() {
   const [busy, setBusy] = useState(false);
   const [qr, setQr] = useState("");
   useEffect(() => { if (data?.setting && !f) setF({ ...data.setting }); }, [data, f]);
-  useEffect(() => { QRCode.toDataURL("RestoHub menu QR (demo) — " + (data?.setting?.restaurantName || ""), { width: 180 }).then(setQr).catch(() => {}); }, [data]);
+  useEffect(() => { QRCode.toDataURL(window.location.origin + "/order", { width: 180 }).then(setQr).catch(() => {}); }, [data]);
   if (!f) return <Page title="Settings"><div className="h-64 animate-pulse rounded-2xl bg-amber-900/10" /></Page>;
   const set = (k: string, v: any) => setF((s: any) => ({ ...s, [k]: v }));
   return (
@@ -38,13 +38,14 @@ function Settings() {
             try { await act("saveSettings", { restaurantName: f.restaurantName, currency: f.currency, taxEnabled: f.taxEnabled, taxRate: f.taxRate, serviceChargeRate: f.serviceChargeRate, receiptFooter: f.receiptFooter, orderPrefix: f.orderPrefix }); toast("Settings saved"); }
             catch {} finally { setBusy(false); }
           }}>{busy ? "Saving…" : "Save Settings"}</button>
-          <p className="mt-4 text-xs opacity-60">Example order number: {f.orderPrefix}-20261229-0001 · Tax default is OFF; turn it on here when needed.</p>
+          <p className="mt-4 text-xs opacity-60">Order numbers look like {f.orderPrefix}-YYYYMMDD-0001 · Tax default is OFF; turn it on here when needed.</p>
         </div>
         <div className={`${card} h-fit p-6 text-center`}>
           <h2 className="font-bold">Table / Menu QR</h2>
-          <p className="mb-3 text-xs opacity-60">Demo QR generated locally. QR ordering is Phase 2.</p>
+          <p className="mb-3 text-xs opacity-60">Scan to open the live customer order page.</p>
           {qr ? /* eslint-disable-next-line @next/next/no-img-element */ <img src={qr} alt="Menu QR code" className="mx-auto rounded-2xl border border-amber-900/10" width={180} height={180} /> : <div className="mx-auto h-[180px] w-[180px] animate-pulse rounded-2xl bg-amber-900/10" />}
           <p className="mt-3 text-sm font-semibold">{f.restaurantName}</p>
+          <a href="/order" target="_blank" className="mt-1 inline-block text-sm font-semibold text-amber-700 dark:text-amber-300">Open order page →</a>
         </div>
       </div>
     </Page>

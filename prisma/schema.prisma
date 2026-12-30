@@ -189,7 +189,7 @@ model Notification {
 model Setting {
   id                String  @id @default(cuid())
   restaurantId      String  @unique
-  restaurantName    String  @default("RestoHub Demo Restaurant")
+  restaurantName    String  @default("RestoHub")
   currency          String  @default("PKR")
   taxEnabled        Boolean @default(false)
   taxRate           Float   @default(5)

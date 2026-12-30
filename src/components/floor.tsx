@@ -19,6 +19,7 @@ export default function FloorPlan({ tables, orders, onSelect, selectedId }: { ta
     if (layer === "Staff") return t.status !== "OCCUPIED";
     return false;
   };
+  if (tables.length === 0) return <div className="rounded-2xl border border-dashed border-amber-900/20 dark:border-white/15 p-8 text-center text-sm opacity-70">No tables yet. Add your first table in Tables &amp; Floor — it will appear here, in POS and on the customer order page.</div>;
   return (
     <div>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
