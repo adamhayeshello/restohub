@@ -263,6 +263,11 @@ async function handlePost(req: NextRequest) {
         await db.notification.updateMany({ where: { restaurantId: RID, isRead: false }, data: { isRead: true } });
         return NextResponse.json({ ok: true });
       }
+      case "markNotificationRead": {
+        const p = z.object({ id: z.string().min(1) }).parse(payload);
+        await db.notification.updateMany({ where: { id: p.id, restaurantId: RID }, data: { isRead: true } });
+        return NextResponse.json({ ok: true });
+      }
       default: return err("Unknown action: " + action);
     }
   } catch (e) {
