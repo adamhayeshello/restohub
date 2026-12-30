@@ -101,15 +101,15 @@ export default function OrderPage() {
         </div>
       </header>
 
-      <div className="max-w-6xl mx-auto px-4 py-6 grid lg:grid-cols-[1fr_360px] gap-6 items-start">
-        <section>
+      <div className="max-w-[1600px] mx-auto px-4 py-6 grid md:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_370px_350px] gap-6 items-start">
+        <section className="min-w-0">
           <div className="flex gap-2 overflow-x-auto pb-2 -mx-1 px-1">
             {["All", ...data.categories.map((c: any) => c.name)].map((c: string) => (
               <button key={c} onClick={() => setCat(c)}
                 className={`shrink-0 rounded-full px-4 py-2 text-sm font-medium border ${cat === c ? "bg-[#2b1d12] text-[#f5ead9] border-[#2b1d12]" : "bg-white border-[#e3d5bd]"}`}>{c}</button>
             ))}
           </div>
-          <div className="grid sm:grid-cols-2 gap-4 mt-4">
+          <div className="grid sm:grid-cols-2 min-[1500px]:grid-cols-3 gap-4 mt-4">
             {items.map((m: any) => (
               <article key={m.id} className="bg-white rounded-2xl border border-[#e9dcc3] p-4 shadow-sm">
                 <div className="flex justify-between gap-3">
@@ -136,7 +136,7 @@ export default function OrderPage() {
           {items.length === 0 && <div className="text-center py-14"><p className="font-serif text-2xl">Menu is being set up</p><p className="mt-2 text-sm text-[#8a7a5f]">{(data.menuItems || []).length === 0 ? "No dishes are available yet — please check back soon." : "No items in this category right now."}</p></div>}
         </section>
 
-        <aside className="bg-white rounded-2xl border border-[#e9dcc3] p-5 shadow-sm lg:sticky lg:top-4">
+        <aside className="bg-white rounded-2xl border border-[#e9dcc3] p-5 shadow-sm md:sticky md:top-4">
           {placed ? (
             <div>
               <p className="text-xs tracking-widest text-[#8a5a1e]">YOUR ORDER</p>
@@ -188,11 +188,13 @@ export default function OrderPage() {
               <p className="mt-3 text-xs text-center text-[#8a7a5f]">No online payment — pay at the counter or on delivery.</p>
             </div>
           )}
-          {true && (
-            <div className="mt-5">
+        </aside>
+
+        <aside className="bg-white rounded-2xl border border-[#e9dcc3] p-5 shadow-sm md:col-span-2 xl:col-span-1 xl:sticky xl:top-4">
+            <div>
               <div className="flex items-center justify-between mb-3"><h2 className="font-serif text-2xl">📌 Recent orders</h2><span className="rounded-full bg-[#2b1d12] text-[#f5ead9] px-3 py-1 text-xs font-semibold">{recent.length} active</span></div>
-              {recent.length === 0 && <p className="text-sm text-[#8a7a5f] bg-white border border-[#e9dcc3] rounded-2xl p-4">No active orders yet — punched orders will pin here.</p>}
-              <div className="space-y-3 max-h-[70vh] overflow-y-auto pr-1">
+              {recent.length === 0 && <p className="text-sm text-[#8a7a5f] bg-[#faf6ef] border border-[#e9dcc3] rounded-2xl p-4">No active orders yet — punched orders will pin here.</p>}
+              <div className="space-y-3 max-h-[70vh] xl:max-h-[calc(100vh-190px)] overflow-y-auto pr-1">
                 {recent.map((o: any) => (
                   <article key={o.id} className="bg-[#2b1d12] text-[#f5ead9] rounded-2xl p-4 shadow-sm">
                     <div className="flex flex-wrap justify-between gap-2">
@@ -219,7 +221,6 @@ export default function OrderPage() {
               </div>
               <p className="mt-2 text-xs text-[#8a7a5f]">Every punched order pins here and stays until it is complete.</p>
             </div>
-          )}
         </aside>
       </div>
       <footer className="text-center text-xs text-[#8a7a5f] pb-8">Powered by RestoHub · <a className="underline" href="/login">Staff login</a></footer>
