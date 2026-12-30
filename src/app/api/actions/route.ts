@@ -4,13 +4,13 @@ import { db, RID, money, withBatch } from "@/lib/db";
 import { ensureSeed } from "@/lib/seed";
 import { currentUser, hasModule, hasAction } from "@/lib/auth";
 import bcrypt from "bcryptjs";
-import { sanitizePermissions, MODULE_KEYS, ACTION_KEYS } from "@/lib/permissions";
+import { sanitizePermissions, MODULE_KEYS, ACTION_KEYS, LEGACY_ROLE_MAP, SYSTEM_ROLES } from "@/lib/permissions";
 import { currencySymbol } from "@/lib/currency";
 import crypto from "crypto";
 import { estimateTimes, autoCompleteDue, queueDelayFor } from "@/lib/timing";
 import { nextOrderNumber } from "@/lib/order-number";
 import { deliveryChargeFor, normalizePaymentMethods, paymentLabel } from "@/lib/features";
-import { priceOffers, commitOffers, releaseOffers, syncLoyaltyEarn, reservationConflict, resolveBranchId } from "@/lib/order-helpers";
+import { priceOffers, commitOffers, releaseOffers, syncLoyaltyEarn, reservationConflict, resolveBranchId, loyaltyCodeHash, generateLoyaltyCode, stockShortagesFor, deductRecipeStock, restoreOrderStock, validateReservation, paymentVerificationOf } from "@/lib/order-helpers";
 
 const err = (m: string, s = 400) => NextResponse.json({ error: m }, { status: s });
 async function notify(type: string, title: string, body: string) {
@@ -23,19 +23,9 @@ async function sym(): Promise<string> {
   const s = await db.setting.findUnique({ where: { restaurantId: RID } }).catch(() => null);
   return currencySymbol(s?.currency);
 }
-// Recipe stock check: returns lines where required stock exceeds available.
-async function stockShortages(lines: { menuItemId: string; quantity: number }[]) {
-  const need = new Map<string, { name: string; unit: string; required: number; available: number }>();
-  for (const line of lines) {
-    const recipe = await db.recipeIngredient.findMany({ where: { menuItemId: line.menuItemId }, include: { inventoryItem: true } });
-    for (const r of recipe) {
-      const cur = need.get(r.inventoryItemId) || { name: r.inventoryItem.name, unit: r.inventoryItem.unit, required: 0, available: r.inventoryItem.stockQty };
-      cur.required = money(cur.required + r.quantity * line.quantity);
-      need.set(r.inventoryItemId, cur);
-    }
-  }
-  return [...need.values()].filter(x => x.required > x.available);
-}
+// Recipe stock check (shared helper): lines where required exceeds available.
+const stockShortages = (lines: { menuItemId: string; quantity: number }[]) => stockShortagesFor(lines);
+
 async function syncPayment(orderId: string) {
   const o = await db.order.findUnique({ where: { id: orderId }, include: { payments: true } });
   if (!o) return null;
@@ -45,20 +35,27 @@ async function syncPayment(orderId: string) {
   const paymentStatus = refunded > 0 && refunded >= gross && gross > 0 ? "REFUNDED" : paid >= o.total ? "PAID" : paid > 0 ? "PARTIAL" : "UNPAID";
   return db.order.update({ where: { id: orderId }, data: { paidAmount: Math.max(0, paid), paymentStatus } });
 }
-async function deductStock(orderId: string, restore = false) {
-  const items = await db.orderItem.findMany({ where: { orderId } });
-  for (const it of items) {
-    if (!it.menuItemId) continue;
-    const recipe = await db.recipeIngredient.findMany({ where: { menuItemId: it.menuItemId }, include: { inventoryItem: true } });
-    for (const r of recipe) {
-      const delta = r.quantity * it.quantity * (restore ? 1 : -1);
-      const next = money(r.inventoryItem.stockQty + delta);
-      await db.inventoryItem.update({ where: { id: r.inventoryItemId }, data: { stockQty: Math.max(0, next) } });
-      if (!restore && next <= r.inventoryItem.reorderLevel)
-        await notify("STOCK", "Low stock: " + r.inventoryItem.name, `${r.inventoryItem.name} is at ${Math.max(0, next)} ${r.inventoryItem.unit} (reorder level ${r.inventoryItem.reorderLevel}).`);
-    }
+
+// ---- Staff-linked account role resolution (takeover guard) ----
+// A staff row's roleId can disagree with its LINKED login account's actual
+// role (e.g. staff row demoted, account still Admin). All privilege checks
+// must use the account's real role: roleId first, legacy user.role second
+// (mirrors currentUser() in lib/auth).
+async function accountRole(acct: any): Promise<{ key: string; permissions: { modules: string[]; actions: string[] } } | null> {
+  if (!acct) return null;
+  let roleRow = acct.roleId ? await db.role.findUnique({ where: { id: acct.roleId } }) : null;
+  if (!roleRow) {
+    const key = LEGACY_ROLE_MAP[acct.role] || "CASHIER";
+    roleRow = await db.role.findUnique({ where: { key } })
+      || (() => { const def = SYSTEM_ROLES.find(r => r.key === key)!; return { key, permissions: def.permissions }; })();
   }
+  const permissions = roleRow.key === "SUPER_ADMIN"
+    ? { modules: [...MODULE_KEYS], actions: [...ACTION_KEYS] }
+    : sanitizePermissions(roleRow.permissions);
+  return { key: roleRow.key, permissions };
 }
+const permsCover = (a: { modules: string[]; actions: string[] }, b: { modules: string[]; actions: string[] }) =>
+  b.modules.every(m => a.modules.includes(m)) && b.actions.every(x => a.actions.includes(x));
 
 // ---- Batch 2 helpers: cash shifts / expenses ----
 async function openShift() {
@@ -140,6 +137,8 @@ async function handlePost(body: any) {
           branchId, deliveryAddress: p.channel === "DELIVERY" ? p.address!.trim() : null,
           deliveryCharge, deliveryStatus: p.channel === "DELIVERY" ? "PENDING" : null, riderId: null, riderName: null,
           paymentMethod: p.paymentMethod, paymentReference: null,
+          paymentVerification: "NONE", paymentVerifiedBy: null, paymentVerifiedAt: null,
+          serviceChargeApplied: p.serviceChargeEnabled,
           promoCode: priced.promo ? priced.promo.code : null, promoDiscount: priced.promoDiscount,
           loyaltyPointsRedeemed: priced.loyaltyPoints, loyaltyDiscount: priced.loyaltyDiscount,
           status: "CONFIRMED", subtotal, discountType: p.discountType || null, discountValue: p.discountValue, discountAmount,
@@ -147,7 +146,10 @@ async function handlePost(body: any) {
           editTokenHash: crypto.createHash("sha256").update(crypto.randomBytes(32).toString("base64url")).digest("hex"),
           items: { create: p.items.map(i => ({ menuItemId: i.menuItemId, nameSnapshot: byId[i.menuItemId].name, priceSnapshot: byId[i.menuItemId].price, quantity: i.quantity, note: i.note || null, station: byId[i.menuItemId].station })) },
         }});
-        await deductStock(order.id);
+        const { deducted, lowStock } = await deductRecipeStock(p.items);
+        await db.order.update({ where: { id: order.id }, data: { stockDeducted: deducted } });
+        for (const low of lowStock)
+          await notify("STOCK", "Low stock: " + low.name, `${low.name} is at ${low.stockQty} ${low.unit} (reorder level ${low.reorderLevel}).`);
         await commitOffers(order.id, customer, priced);
         if (p.channel === "DINE_IN" && p.tableId) await db.diningTable.update({ where: { id: p.tableId }, data: { status: "OCCUPIED" } });
         await notify("ORDER", "New order " + number, `${p.channel === "DINE_IN" ? "Dine-in" : p.channel === "DELIVERY" ? "Delivery" : "Takeaway"} order placed — ${await sym()}${Math.round(total).toLocaleString()}.`);
@@ -210,7 +212,10 @@ async function handlePost(body: any) {
         await releaseOffers(o);
         await db.order.update({ where: { id: o.id }, data: { status: "CANCELLED", cancelReason: payload.reason || null } });
         await db.orderItem.updateMany({ where: { orderId: o.id }, data: { status: "CANCELLED" } });
-        if (restore) await deductStock(o.id, true);
+        // Restore exactly what was deducted (stockDeducted), then clear
+        // the record so a repeat cancel/edit can never restore twice.
+        // PREPARING cancels keep the deduction (food already started).
+        if (restore) { await restoreOrderStock(o); await db.order.update({ where: { id: o.id }, data: { stockDeducted: {} } }); }
         if (o.tableId) {
           const open = await db.order.count({ where: { tableId: o.tableId, status: { in: ["CONFIRMED", "PREPARING", "READY", "SERVED"] } } });
           if (open === 0) await db.diningTable.update({ where: { id: o.tableId }, data: { status: "AVAILABLE" } });
@@ -223,6 +228,11 @@ async function handlePost(body: any) {
         const p = z.object({ orderId: z.string(), method: z.enum(["CASH", "CARD", "BANK", "EASYPAISA", "JAZZCASH", "OTHER"]), amount: z.number().positive(), reference: z.string().optional(), isRefund: z.boolean().default(false), reason: z.string().optional() }).parse(payload);
         const o = await db.order.findUnique({ where: { id: p.orderId } });
         if (!o) return err("Order not found.", 404);
+        // Cancelled orders take no new payments. A refund of money
+        // actually received before cancellation is still allowed below
+        // (refund permission + reason + amount <= paid).
+        if (o.status === "CANCELLED" && !p.isRefund)
+          return err("This order is cancelled — payments cannot be recorded against it. Record a refund instead if money was received.", 409);
         if (p.isRefund) {
           if (!can("refund")) return err("Your role cannot record refunds.", 403);
           if (!p.reason) return err("Refund reason is required.");
@@ -237,11 +247,61 @@ async function handlePost(body: any) {
           await db.order.update({ where: { id: o.id }, data: { paymentMethod: p.method, paymentReference: p.reference || o.paymentReference || null } });
         else if (!p.isRefund && p.reference)
           await db.order.update({ where: { id: o.id }, data: { paymentReference: p.reference } });
+        // Staff recording the money by hand also settles a pending manual
+        // verification for this order.
+        if (!p.isRefund && paymentVerificationOf(o) === "PENDING")
+          await db.order.update({ where: { id: o.id }, data: { paymentVerification: "VERIFIED", paymentVerifiedBy: user.name, paymentVerifiedAt: new Date().toISOString() } });
         await notify("PAYMENT", (p.isRefund ? "Refund" : "Payment") + " — " + o.number, `${await sym()}${Math.round(p.amount).toLocaleString()} via ${paymentLabel(p.method)}${p.reference ? " (ref " + p.reference + ")" : ""}. Status: ${updated?.paymentStatus}.`);
         await log(user.name, p.isRefund ? "REFUND" : "PAYMENT", `${o.number} ${await sym()}${Math.round(p.amount)} ${p.method}${p.isRefund && p.reason ? " — reason: " + p.reason : ""}`);
         await autoCompleteDue();
         const after = await db.order.findUnique({ where: { id: p.orderId } });
         return NextResponse.json({ ok: true, paymentStatus: updated?.paymentStatus, paidAmount: updated?.paidAmount, orderStatus: after?.status });
+      }
+      case "verifyPayment": {
+        if (!need("payments")) return err("Your role cannot verify payments.", 403);
+        const p = z.object({ orderId: z.string(), amount: z.number().positive().optional(),
+          method: z.enum(["CASH", "CARD", "BANK", "EASYPAISA", "JAZZCASH", "OTHER"]).optional(),
+          reference: z.string().max(80).optional() }).parse(payload);
+        const o = await db.order.findUnique({ where: { id: p.orderId } });
+        if (!o) return err("Order not found.", 404);
+        if (o.status === "CANCELLED") return err("This order is cancelled — its payment cannot be verified. Reject it or record a refund instead.", 409);
+        const state = paymentVerificationOf(o);
+        if (state === "VERIFIED") return err("This payment was already verified" + (o.paymentVerifiedBy ? " by " + o.paymentVerifiedBy : "") + ".", 409);
+        if (state === "NONE") return err("This order has no payment awaiting verification. Record a payment instead.", 409);
+        const balance = money(o.total - (o.paidAmount || 0));
+        const amount = money(p.amount ?? balance);
+        if (!(amount > 0)) return err("Nothing left to verify — this order has no balance due.", 409);
+        if (amount > balance + 0.01) return err("Amount exceeds balance " + (await sym()) + Math.round(balance).toLocaleString());
+        const method = p.method || o.paymentMethod || "CASH";
+        const reference = p.reference?.trim() || o.paymentReference || null;
+        const shift = method === "CASH" ? await openShift() : null;
+        await db.payment.create({ data: { restaurantId: RID, orderId: o.id, method, amount, reference, isRefund: false, reason: null, createdByName: user.name, shiftId: shift?.id || null } });
+        const updated = await syncPayment(o.id);
+        await syncLoyaltyEarn(o.id);
+        await db.order.update({ where: { id: o.id }, data: { paymentMethod: method, paymentReference: reference,
+          paymentVerification: "VERIFIED", paymentVerifiedBy: user.name, paymentVerifiedAt: new Date().toISOString(), paymentVerificationNote: null } });
+        await notify("PAYMENT", "Payment verified — " + o.number, `${await sym()}${Math.round(amount).toLocaleString()} via ${paymentLabel(method)}${reference ? " (ref " + reference + ")" : ""} verified by ${user.name}. Status: ${updated?.paymentStatus}.`);
+        await log(user.name, "PAYMENT_VERIFIED", `${o.number} ${await sym()}${Math.round(amount)} ${method}${reference ? " ref " + reference : ""}`);
+        await autoCompleteDue();
+        const after = await db.order.findUnique({ where: { id: o.id } });
+        return NextResponse.json({ ok: true, paymentVerification: "VERIFIED", paymentStatus: updated?.paymentStatus, paidAmount: updated?.paidAmount, orderStatus: after?.status });
+      }
+      case "rejectPayment": {
+        if (!need("payments")) return err("Your role cannot reject payments.", 403);
+        const p = z.object({ orderId: z.string(), reason: z.string().max(300).optional() }).parse(payload);
+        const o = await db.order.findUnique({ where: { id: p.orderId } });
+        if (!o) return err("Order not found.", 404);
+        const state = paymentVerificationOf(o);
+        if (state === "REJECTED") return NextResponse.json({ ok: true, paymentVerification: "REJECTED" }); // idempotent
+        if (state !== "PENDING") return err("This order has no payment awaiting verification.", 409);
+        // No payment row is created: the claimed transfer was not received,
+        // so the balance stays due for the customer to pay another way.
+        await db.order.update({ where: { id: o.id }, data: { paymentVerification: "REJECTED",
+          paymentVerifiedBy: user.name, paymentVerifiedAt: new Date().toISOString(),
+          paymentVerificationNote: p.reason?.trim() || null } });
+        await notify("PAYMENT", "Payment rejected — " + o.number, `Claimed ${paymentLabel(o.paymentMethod)} payment${o.paymentReference ? " (ref " + o.paymentReference + ")" : ""} was not confirmed by ${user.name}${p.reason ? " — " + p.reason.trim() : ""}. Balance ${await sym()}${Math.round(o.total - (o.paidAmount || 0)).toLocaleString()} is still due.`);
+        await log(user.name, "PAYMENT_REJECTED", o.number + (p.reason ? " — " + p.reason.trim() : ""));
+        return NextResponse.json({ ok: true, paymentVerification: "REJECTED" });
       }
       case "saveCategory": {
         if (!need("menu")) return err("Not allowed.", 403);
@@ -315,10 +375,36 @@ async function handlePost(body: any) {
       }
       case "saveCustomer": {
         if (!need("customers")) return err("Not allowed.", 403);
-        const p = z.object({ id: z.string().optional(), name: z.string().min(1), phone: z.string().optional(), email: z.string().optional(), notes: z.string().optional() }).parse(payload);
+        const p = z.object({ id: z.string().optional(), name: z.string().min(1), phone: z.string().optional(), email: z.string().optional(), notes: z.string().optional(),
+          loyaltyCode: z.string().trim().min(4).max(40).optional() }).parse(payload);
         const c = p.id ? await db.customer.update({ where: { id: p.id }, data: { name: p.name, phone: p.phone || null, email: p.email || null, notes: p.notes || null } })
           : await db.customer.create({ data: { restaurantId: RID, name: p.name, phone: p.phone || null, email: p.email || null, notes: p.notes || null } });
+        if (p.loyaltyCode) {
+          await db.customer.update({ where: { id: c.id }, data: { loyaltyCodeHash: loyaltyCodeHash(p.loyaltyCode) } });
+          await log(user.name, "LOYALTY_CODE_SET", c.name);
+          // Plain code returned once so staff can tell the customer.
+          return NextResponse.json({ ok: true, id: c.id, loyaltyCode: p.loyaltyCode });
+        }
         return NextResponse.json({ ok: true, id: c.id });
+      }
+      case "setLoyaltyCode": {
+        // Staff set/reset (or clear with code:null) a customer's loyalty
+        // code. Only its SHA-256 hash is stored; the plain code is
+        // returned exactly once in this response for staff to share.
+        if (!need("customers")) return err("Not allowed.", 403);
+        const p = z.object({ customerId: z.string().min(1),
+          code: z.string().trim().min(4).max(40).nullable().optional() }).parse(payload);
+        const c = await db.customer.findUnique({ where: { id: p.customerId } });
+        if (!c) return err("Customer not found.", 404);
+        if (p.code === null) {
+          await db.customer.update({ where: { id: c.id }, data: { loyaltyCodeHash: null } });
+          await log(user.name, "LOYALTY_CODE_CLEARED", c.name);
+          return NextResponse.json({ ok: true, id: c.id, loyaltyCode: null, hasLoyaltyCode: false });
+        }
+        const code = p.code || generateLoyaltyCode();
+        await db.customer.update({ where: { id: c.id }, data: { loyaltyCodeHash: loyaltyCodeHash(code) } });
+        await log(user.name, "LOYALTY_CODE_SET", c.name);
+        return NextResponse.json({ ok: true, id: c.id, loyaltyCode: code, hasLoyaltyCode: true });
       }
       case "deleteCustomer": {
         if (!need("customers")) return err("Not allowed.", 403);
@@ -354,50 +440,93 @@ async function handlePost(body: any) {
         if (p.roleId) { roleRow = await db.role.findUnique({ where: { id: p.roleId } }); if (!roleRow) return err("Selected role no longer exists."); }
         const roleName = roleRow ? roleRow.name : (p.role || "Staff");
         const existing = p.id ? await db.staff.findUnique({ where: { id: p.id } }) : null;
-        // Privilege-escalation block: only Super Admin assigns Super
-        // Admin/Admin (or an all-permissions role), edits such accounts,
-        // or changes their own role. Others may only assign roles whose
-        // permissions are a subset of their own.
+        if (p.id && !existing) return err("Staff member not found.", 404);
+        // Validate login fields BEFORE mutating anything.
+        const email = p.email ? p.email.toLowerCase().trim() : null;
+        if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err("Enter a valid login email.");
+        if (p.password && p.password.length < 6) return err("Password must be at least 6 characters.");
+        // The LINKED login account (if any) and its ACTUAL role — the
+        // staff row's roleId alone is never trusted for these checks,
+        // because a demoted staff row can still link to an Admin account
+        // (resetting its password would be an account takeover).
+        const linkedAcct = existing?.userId ? await db.user.findUnique({ where: { id: existing.userId } }) : null;
+        const linkedRole = await accountRole(linkedAcct);
+        const acctByEmail = email ? await db.user.findUnique({ where: { email } }) : null;
+        if (acctByEmail && linkedAcct && acctByEmail.id !== linkedAcct.id)
+          return err("That email already belongs to another account.");
+        // Privilege-escalation / takeover block for non-SuperAdmins:
+        // - cannot edit/deactivate/reset-password staff linked to an
+        //   Admin/SuperAdmin account (actual account role), nor attach
+        //   such an account by email;
+        // - cannot reset password / change email / deactivate a peer-or-
+        //   higher account (permissions covering their own);
+        // - cannot assign a role >= their own (Admin/SuperAdmin/full
+        //   access, any permission they lack, or an equal role) — an
+        //   unchanged role on an existing staff row is not an assignment;
+        // - cannot change their own role or deactivate themselves.
         if (!user.isSuperAdmin) {
-          const targetPerms = roleRow ? sanitizePermissions(roleRow.permissions) : null;
-          const fullAccess = targetPerms && MODULE_KEYS.every(m => targetPerms.modules.includes(m)) && ACTION_KEYS.every(a => targetPerms.actions.includes(a));
-          if (roleRow && (roleRow.key === "SUPER_ADMIN" || roleRow.key === "ADMIN" || fullAccess))
-            return err("Only Super Admin can assign Super Admin or Admin roles.", 403);
-          if (targetPerms && (!targetPerms.modules.every(m => user.permissions.modules.includes(m)) || !targetPerms.actions.every(a => user.permissions.actions.includes(a))))
-            return err("You cannot assign a role with more access than your own.", 403);
-          if (existing?.roleId) {
+          const roleChanging = !existing || (p.roleId || null) !== (existing.roleId || null);
+          if (roleRow && roleChanging) {
+            const targetPerms = roleRow.key === "SUPER_ADMIN"
+              ? { modules: [...MODULE_KEYS], actions: [...ACTION_KEYS] }
+              : sanitizePermissions(roleRow.permissions);
+            const fullAccess = MODULE_KEYS.every(m => targetPerms.modules.includes(m)) && ACTION_KEYS.every(a => targetPerms.actions.includes(a));
+            if (roleRow.key === "SUPER_ADMIN" || roleRow.key === "ADMIN" || fullAccess)
+              return err("Only Super Admin can assign Super Admin or Admin roles.", 403);
+            if (!permsCover(user.permissions, targetPerms))
+              return err("You cannot assign a role with more access than your own.", 403);
+            if (permsCover(targetPerms, user.permissions))
+              return err("You cannot assign a role equal to or higher than your own.", 403);
+          }
+          const sensitive = !!p.password || p.status !== "ACTIVE" ||
+            (!!email && !!linkedAcct && (email !== String(linkedAcct.email || "").toLowerCase() ||
+              (p.roleId || null) !== (linkedAcct.roleId || null)));
+          // Own profile stays editable (own role change / deactivation
+          // are blocked separately below); other Admin/SuperAdmin-linked
+          // staff are SuperAdmin-only.
+          if (linkedRole && linkedAcct.id !== user.id && (linkedRole.key === "SUPER_ADMIN" || linkedRole.key === "ADMIN"))
+            return err("Only Super Admin can edit Super Admin or Admin accounts.", 403);
+          if (!linkedAcct && existing?.roleId) {
+            // Unlinked staff row: its row role is the only signal.
             const curRole = await db.role.findUnique({ where: { id: existing.roleId } });
             if (curRole && (curRole.key === "SUPER_ADMIN" || curRole.key === "ADMIN"))
               return err("Only Super Admin can edit Super Admin or Admin accounts.", 403);
           }
-          if (existing?.userId && existing.userId === user.id && (p.roleId || null) !== (existing.roleId || null))
-            return err("You cannot change your own role.", 403);
-          if (p.email) {
-            const acctByEmail = await db.user.findUnique({ where: { email: p.email.toLowerCase().trim() } });
-            if (acctByEmail && acctByEmail.id !== existing?.userId) {
-              const acctRole = acctByEmail.roleId ? await db.role.findUnique({ where: { id: acctByEmail.roleId } }) : null;
-              if (acctRole && (acctRole.key === "SUPER_ADMIN" || acctRole.key === "ADMIN"))
-                return err("Only Super Admin can edit Super Admin or Admin accounts.", 403);
-            }
+          if (linkedRole && sensitive && linkedAcct.id !== user.id && permsCover(linkedRole.permissions, user.permissions))
+            return err("You cannot reset the password, change the email or deactivate an account with access equal to or higher than your own.", 403);
+          if (acctByEmail && acctByEmail.id !== existing?.userId && acctByEmail.id !== user.id) {
+            // Attaching an existing account by email (then setting its
+            // password/role) is a takeover unless it is strictly below.
+            const acctRole = await accountRole(acctByEmail);
+            if (acctRole && (acctRole.key === "SUPER_ADMIN" || acctRole.key === "ADMIN" || permsCover(acctRole.permissions, user.permissions)))
+              return err("Only Super Admin can edit Super Admin or Admin accounts.", 403);
+          }
+          if (existing?.userId && existing.userId === user.id) {
+            if ((p.roleId || null) !== (existing.roleId || null))
+              return err("You cannot change your own role.", 403);
+            if (p.status !== "ACTIVE")
+              return err("You cannot deactivate your own account.", 403);
           }
         }
         const s = p.id ? await db.staff.update({ where: { id: p.id }, data: { name: p.name, role: roleName, roleId: p.roleId || null, phone: p.phone || null, status: p.status } })
           : await db.staff.create({ data: { restaurantId: RID, name: p.name, role: roleName, roleId: p.roleId || null, phone: p.phone || null, status: p.status } });
         // Optional login account linked to this staff member
-        if (p.email) {
-          const email = p.email.toLowerCase().trim();
-          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err("Enter a valid login email.");
-          let acct = existing?.userId ? await db.user.findUnique({ where: { id: existing.userId } }) : await db.user.findUnique({ where: { email } });
-          if (acct && existing?.userId && acct.id !== existing.userId) return err("That email already belongs to another account.");
+        if (email) {
+          let acct = linkedAcct || acctByEmail;
           if (!acct) {
-            if (!p.password || p.password.length < 6) return err("Set a login password (at least 6 characters) for the new account.");
+            if (!p.password) return err("Set a login password (at least 6 characters) for the new account.");
             acct = await db.user.create({ data: { restaurantId: RID, name: p.name, email, role: roleRow?.key || "CUSTOM", roleId: p.roleId || null, passwordHash: await bcrypt.hash(p.password, 10) } });
           } else {
-            const data: any = { name: p.name, email, roleId: p.roleId || null, isActive: p.status === "ACTIVE" };
-            if (p.password) { if (p.password.length < 6) return err("Password must be at least 6 characters."); data.passwordHash = await bcrypt.hash(p.password, 10); }
+            // Keep legacy user.role in sync with roleId: clearing roleId
+            // must not leave a legacy ADMIN/SUPER_ADMIN role behind
+            // (currentUser falls back to it when roleId is null).
+            const data: any = { name: p.name, email, role: roleRow?.key || "CUSTOM", roleId: p.roleId || null, isActive: p.status === "ACTIVE" };
+            if (p.password) data.passwordHash = await bcrypt.hash(p.password, 10);
             acct = await db.user.update({ where: { id: acct.id }, data });
           }
           await db.staff.update({ where: { id: s.id }, data: { userId: acct.id, email } });
+        } else if (linkedAcct) {
+          await db.user.update({ where: { id: linkedAcct.id }, data: { isActive: p.status === "ACTIVE" } }).catch(() => null);
         }
         await log(user.name, "STAFF_SAVED", p.name + " — " + roleName);
         if ((existing?.roleId || null) !== (p.roleId || null))
@@ -438,10 +567,20 @@ async function handlePost(body: any) {
       case "deleteStaff": {
         if (!need("staff")) return err("Not allowed.", 403);
         const st = await db.staff.findUnique({ where: { id: payload.id } });
-        if (!user.isSuperAdmin && st?.roleId) {
-          const curRole = await db.role.findUnique({ where: { id: st.roleId } });
-          if (curRole && (curRole.key === "SUPER_ADMIN" || curRole.key === "ADMIN"))
+        if (!st) return err("Staff member not found.", 404);
+        if (!user.isSuperAdmin) {
+          // Linked account's ACTUAL role decides, not the staff row's.
+          const linkedAcct = st.userId ? await db.user.findUnique({ where: { id: st.userId } }) : null;
+          const linkedRole = await accountRole(linkedAcct);
+          if (linkedRole && (linkedRole.key === "SUPER_ADMIN" || linkedRole.key === "ADMIN"))
             return err("Only Super Admin can deactivate Super Admin or Admin accounts.", 403);
+          if (linkedRole && linkedAcct.id !== user.id && permsCover(linkedRole.permissions, user.permissions))
+            return err("You cannot deactivate an account with access equal to or higher than your own.", 403);
+          if (!linkedAcct && st.roleId) {
+            const curRole = await db.role.findUnique({ where: { id: st.roleId } });
+            if (curRole && (curRole.key === "SUPER_ADMIN" || curRole.key === "ADMIN"))
+              return err("Only Super Admin can deactivate Super Admin or Admin accounts.", 403);
+          }
         }
         if (st?.userId && st.userId === user.id) return err("You cannot deactivate your own account.", 403);
         await db.staff.update({ where: { id: payload.id }, data: { status: "INACTIVE" } });
@@ -733,6 +872,10 @@ async function handlePost(body: any) {
           status: z.enum(["PENDING", "BOOKED", "SEATED", "COMPLETED", "CANCELLED", "NO_SHOW"]).default("BOOKED") }).parse(payload);
         const table = await db.diningTable.findUnique({ where: { id: p.tableId } });
         if (!table) return err("Select a valid table.");
+        // Guests must fit the table; upcoming reservations cannot be in
+        // the past (Asia/Karachi). Same rule as the public reserve API.
+        const invalid = validateReservation({ table, guests: p.guests, date: p.date, time: p.time, status: p.status });
+        if (invalid) return err(invalid);
         if (["PENDING", "BOOKED", "SEATED"].includes(p.status)) {
           const clash = await reservationConflict(p.tableId, p.date, p.time, p.durationMinutes, p.id);
           if (clash) return err(`Table ${table.name} already has a reservation on ${clash.date} at ${clash.time} (${clash.name}, ${clash.guests} guests). Pick another time or table.`, 409);
@@ -751,6 +894,11 @@ async function handlePost(body: any) {
         const p = z.object({ id: z.string(), status: z.enum(["PENDING", "BOOKED", "SEATED", "COMPLETED", "CANCELLED", "NO_SHOW"]) }).parse(payload);
         const r = await db.reservation.findUnique({ where: { id: p.id } });
         if (!r) return err("Reservation not found.", 404);
+        if (["PENDING", "BOOKED", "SEATED"].includes(p.status)) {
+          const tbl = await db.diningTable.findUnique({ where: { id: r.tableId } });
+          const invalid = validateReservation({ table: tbl, guests: r.guests, date: r.date, time: r.time, status: p.status });
+          if (invalid) return err(invalid, 409);
+        }
         if (["BOOKED", "SEATED"].includes(p.status)) {
           const clash = await reservationConflict(r.tableId, r.date, r.time, r.durationMinutes || 90, r.id);
           if (clash) return err(`Table already reserved at ${clash.time} by ${clash.name}.`, 409);

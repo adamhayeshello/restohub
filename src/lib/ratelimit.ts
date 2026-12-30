@@ -28,7 +28,10 @@ export async function rateLimitHitTx(key: string, windowMs: number): Promise<num
 }
 export async function rateLimitClear(key: string): Promise<void> {
   await withBatch(async () => {
-    await db.rateLimit.deleteMany({ where: { key } });
+    // No row = nothing to clear: skip the delete so the batch stays
+    // clean and no whole-store Blob write is persisted.
+    const row = await db.rateLimit.findUnique({ where: { key } }).catch(() => null);
+    if (row) await db.rateLimit.deleteMany({ where: { key } });
   }).catch(() => null);
 }
 export function clientIp(req: { headers: { get(name: string): string | null } }): string {

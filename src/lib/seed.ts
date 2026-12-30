@@ -14,7 +14,7 @@ const ACCOUNTS = [
   { name: "Ali Cashier", email: "cashier@restohub.local", password: "cashier123", role: "CASHIER" },
   { name: "Usman Kitchen", email: "kitchen@restohub.local", password: "kitchen123", role: "KITCHEN" },
 ];
-const SEED_VERSION = 9;
+const SEED_VERSION = 10;
 const CONTENT_TABLES = [
   "orderItem", "payment", "order", "recipeIngredient", "menuItem", "category",
   "inventoryItem", "diningTable", "customer", "staff", "notification", "activityLog",
@@ -59,6 +59,7 @@ async function init() {
       await ensureAccounts();
       await ensureTables();
       await ensureMenu();
+      await migrateMenuPhotos();
       if (again.version < 6) await fillStockRandom();
       await ensureRoles(again.version < 8, again.version < 9);
       if (again.version < 9) await migrateBatch3();
@@ -72,6 +73,7 @@ async function init() {
       await ensureAccounts();
       await ensureTables();
       await ensureMenu();
+      await migrateMenuPhotos();
       await fillStockRandom();
       await ensureRoles();
       await migrateBatch3();
@@ -90,6 +92,7 @@ async function init() {
       await ensureAccounts();
       await ensureTables();
       await ensureMenu();
+      await migrateMenuPhotos();
       await fillStockRandom();
       await ensureRoles();
       await migrateBatch3();
@@ -142,6 +145,34 @@ const INGREDIENTS: [string, string, number][] = [
   ["Milk","L",220],["Coffee Beans","kg",2600],["Chocolate","kg",1800],
 ];
 
+// Seed v10: appetizing photos for the 14 known default items (public/menu/).
+// Migration only fills EMPTY imageUrl — owner-uploaded photos never overwritten.
+const MENU_PHOTOS: Record<string, string> = {
+  "Chicken Burger": "https://images.unsplash.com/photo-1606755962773-d324e0a13086?auto=format&fit=crop&w=800&q=72",
+  "Beef Smash Burger": "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?auto=format&fit=crop&w=800&q=72",
+  "Zinger Burger": "https://images.unsplash.com/photo-1610614819513-58e34989848b?auto=format&fit=crop&w=800&q=72",
+  "Chicken Tikka Pizza (M)": "https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?auto=format&fit=crop&w=800&q=72",
+  "Cheese Lovers Pizza (M)": "https://images.unsplash.com/photo-1513104890138-7c749659a591?auto=format&fit=crop&w=800&q=72",
+  "Chicken Biryani": "https://images.unsplash.com/photo-1589302168068-964664d93dc0?auto=format&fit=crop&w=800&q=72",
+  "Chicken Karahi (Half)": "https://images.unsplash.com/photo-1565557623262-b51c2513a641?auto=format&fit=crop&w=800&q=72",
+  "Seekh Kebab (4 pc)": "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=800&q=72",
+  "Loaded Fries": "https://images.unsplash.com/photo-1573080496219-bb080dd4f877?auto=format&fit=crop&w=800&q=72",
+  "Crispy Fries": "https://images.unsplash.com/photo-1576107232684-1279f390859f?auto=format&fit=crop&w=800&q=72",
+  "Mint Margarita": "https://images.unsplash.com/photo-1551538827-9c037cb4f32a?auto=format&fit=crop&w=800&q=72",
+  "Cold Coffee": "https://images.unsplash.com/photo-1577805947697-89e18249d767?auto=format&fit=crop&w=800&q=72",
+  "Soft Drink": "https://images.unsplash.com/photo-1554866585-cd94860890b7?auto=format&fit=crop&w=800&q=72",
+  "Chocolate Lava Cake": "https://images.unsplash.com/photo-1606313564200-e75d5e30476c?auto=format&fit=crop&w=800&q=72",
+};
+
+async function migrateMenuPhotos() {
+  const items = await db.menuItem.findMany({ where: { restaurantId: RID } });
+  for (const item of items) {
+    const photo = MENU_PHOTOS[item.name];
+    if (photo && (!item.imageUrl || item.imageUrl.startsWith("/menu/")))
+      await db.menuItem.update({ where: { id: item.id }, data: { imageUrl: photo } });
+  }
+}
+
 async function ensureMenu() {
   // Previous menu as real editable data: create once only when menu is empty.
   // Never overwrite the owner's later edits, prices or deletions.
@@ -161,7 +192,7 @@ async function ensureMenu() {
     catIds[name] = c.id;
   }
   for (const [name, cat, price, station, tags, prep, description, recipe] of DEFAULT_MENU) {
-    const m = await db.menuItem.create({ data: { restaurantId: RID, categoryId: catIds[cat], name, price, station, dietaryTags: tags, prepMinutes: prep, description } });
+    const m = await db.menuItem.create({ data: { restaurantId: RID, categoryId: catIds[cat], name, price, station, dietaryTags: tags, prepMinutes: prep, description, imageUrl: MENU_PHOTOS[name] || "" } });
     for (const [ing, qty] of recipe)
       await db.recipeIngredient.create({ data: { menuItemId: m.id, inventoryItemId: inv[ing], quantity: qty } });
   }

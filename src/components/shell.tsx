@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, ReactNode } from "react";
-import { LayoutDashboard, MonitorSmartphone, ReceiptText, ChefHat, BookOpen, Users, Boxes, UserCog, CreditCard, Banknote, Receipt, Truck, BarChart3, Bell, Settings, Menu, X, Search, Moon, Sun, LogOut, UtensilsCrossed, CalendarCheck, Bike, TicketPercent, Building2 } from "lucide-react";
+import { LayoutDashboard, MonitorSmartphone, ReceiptText, ChefHat, BookOpen, Users, Boxes, UserCog, CreditCard, Banknote, Receipt, Truck, BarChart3, Bell, Settings, Menu, X, Search, Moon, Sun, LogOut, UtensilsCrossed, CalendarCheck, Bike, TicketPercent, Building2, ChevronDown } from "lucide-react";
 import { useApp, clearAppCache } from "@/lib/client";
 import { Loading } from "./ui";
 
@@ -27,12 +27,28 @@ export const NAV = [
   { key: "settings", label: "Settings", href: "/admin/settings", icon: Settings },
 ];
 
+export const NAV_GROUPS: { label: string; keys: string[] }[] = [
+  { label: "Overview", keys: ["dashboard"] },
+  { label: "Operations", keys: ["pos", "orders", "kitchen", "reservations", "delivery"] },
+  { label: "Menu & Stock", keys: ["menu", "inventory", "purchases"] },
+  { label: "Business", keys: ["payments", "cash", "expenses", "reports"] },
+  { label: "People", keys: ["customers", "staff", "offers"] },
+  { label: "Admin", keys: ["notifications", "settings"] },
+];
+
 export default function Shell({ children }: { children: ReactNode }) {
   const { data, loading, error, refresh, dark, setDark, branchId, setBranchId } = useApp();
   const pathname = usePathname();
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
+  const [collapsed, setCollapsed] = useState<string[]>([]);
+  useEffect(() => { try { setCollapsed(JSON.parse(localStorage.getItem("rh-sidebar-collapsed") || "[]")); } catch { /* ignore */ } }, []);
+  const toggleGroup = (label: string) => setCollapsed(prev => {
+    const next = prev.includes(label) ? prev.filter(x => x !== label) : [...prev, label];
+    try { localStorage.setItem("rh-sidebar-collapsed", JSON.stringify(next)); } catch { /* ignore */ }
+    return next;
+  });
   // Smooth tabs: prefetch every sidebar route once, and silently refresh
   // data in the background on navigation (cached UI renders instantly,
   // no skeleton flash — skeleton is first-load only).
@@ -64,15 +80,36 @@ export default function Shell({ children }: { children: ReactNode }) {
         <div><p className="font-bold leading-tight">RestoHub</p><p className="text-[11px] text-amber-200/60">Restaurant OS</p></div>
         <button className="ml-auto lg:hidden" onClick={() => setOpen(false)} aria-label="Close menu"><X size={20} /></button>
       </div>
-      <nav className="no-scrollbar flex-1 overflow-y-auto px-3 pb-4 space-y-1">
-        {nav.map(n => {
-          const active = pathname === n.href;
+      <nav className="no-scrollbar flex-1 overflow-y-auto px-3 pb-4">
+        {NAV_GROUPS.map(group => {
+          const items = group.keys.map(k => nav.find(n => n.key === k)).filter(Boolean) as typeof nav;
+          if (items.length === 0) return null;
+          const hasActive = items.some(n => pathname === n.href);
+          const isOpen = hasActive || !collapsed.includes(group.label);
+          const groupUnread = group.keys.includes("notifications") ? unread : 0;
           return (
-            <Link key={n.key} href={n.href} prefetch onClick={() => setOpen(false)}
-              className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition hover:translate-x-0.5 ${active ? "bg-amber-600 text-white shadow" : "text-amber-100/80 hover:bg-white/10"}`}>
-              <n.icon size={18} />{n.label}
-              {n.key === "notifications" && unread > 0 && <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[11px] font-bold text-white">{unread}</span>}
-            </Link>
+            <div key={group.label} className="mb-1">
+              <button onClick={() => toggleGroup(group.label)} aria-expanded={isOpen}
+                className="flex w-full items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold uppercase tracking-widest text-amber-200/50 hover:bg-white/5 hover:text-amber-100/80 transition">
+                <span className="flex-1 text-left">{group.label}</span>
+                {!isOpen && groupUnread > 0 && <span className="rounded-full bg-red-500 px-2 py-0.5 text-[11px] font-bold normal-case tracking-normal text-white">{groupUnread}</span>}
+                <ChevronDown size={14} className={`transition-transform duration-200 ${isOpen ? "" : "-rotate-90"}`} />
+              </button>
+              {isOpen && (
+                <div className="space-y-0.5">
+                  {items.map(n => {
+                    const active = pathname === n.href;
+                    return (
+                      <Link key={n.key} href={n.href} prefetch onClick={() => setOpen(false)}
+                        className={`flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition hover:translate-x-0.5 ${active ? "bg-amber-600 text-white shadow" : "text-amber-100/80 hover:bg-white/10"}`}>
+                        <n.icon size={17} />{n.label}
+                        {n.key === "notifications" && unread > 0 && <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[11px] font-bold text-white">{unread}</span>}
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           );
         })}
       </nav>

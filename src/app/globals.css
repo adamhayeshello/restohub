@@ -34,3 +34,29 @@ body { font-family: var(--font-geist-sans), system-ui, sans-serif; }
 .dark * { scrollbar-color: rgba(255,200,130,.35) transparent; }
 .no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
 .no-scrollbar::-webkit-scrollbar { display: none; }
+
+/* Order page dark mode (.rh-dark on the page root): brown/cream theme.
+   Overrides the page's light utility colours so every panel, card and
+   input stays readable; header/pinned cards are already dark. */
+.rh-dark { background-color: #17100a !important; color: #f5ead9 !important; }
+.rh-dark [class~="bg-[#faf6ef]"] { background-color: #241812 !important; }
+.rh-dark [class~="bg-white"] { background-color: #2a1d12 !important; }
+.rh-dark [class~="bg-[#fffaf2]"] { background-color: #2a1d12 !important; }
+.rh-dark [class~="text-[#3b2a1e]"] { color: #f5ead9 !important; }
+.rh-dark [class~="text-[#6b5844]"] { color: #d8c3a5 !important; }
+.rh-dark [class~="text-[#8a7a5f]"] { color: #bfa888 !important; }
+.rh-dark [class~="text-[#8a5a1e]"] { color: #e0b96f !important; }
+.rh-dark [class~="border-[#e3d5bd]"], .rh-dark [class~="border-[#e9dcc3]"] { border-color: #4a3826 !important; }
+.rh-dark [class~="border-[#2b1d12]"] { border-color: #c9a86a !important; }
+.rh-dark input, .rh-dark select, .rh-dark textarea {
+  background-color: #241812 !important; color: #f5ead9 !important; color-scheme: dark;
+}
+.rh-dark input::placeholder { color: #a68d68 !important; }
+.rh-dark [class~="bg-red-50"] { background-color: #3d1a14 !important; }
+.rh-dark [class~="text-red-700"] { color: #f0a196 !important; }
+.rh-dark [class~="border-red-200"] { border-color: #6e2b20 !important; }
+.rh-dark [class~="bg-emerald-50"] { background-color: #14301f !important; }
+.rh-dark [class~="text-emerald-700"], .rh-dark [class~="text-emerald-800"] { color: #7fd6a4 !important; }
+.rh-dark [class~="border-emerald-200"] { border-color: #245c38 !important; }
+.rh-dark [class~="hover:bg-[#faf6ef]"]:hover { background-color: #3a2817 !important; }
+.rh-dark [class~="hover:bg-white"]:hover { background-color: #3a2817 !important; }

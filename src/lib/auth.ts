@@ -8,19 +8,27 @@ import { ALL_PERMISSIONS, LEGACY_ROLE_MAP, SYSTEM_ROLES, sanitizePermissions, ty
    never a hardcoded fallback — so nobody can forge a session cookie
    from the source code. */
 let cachedSecret: string | null = null;
+let secretPromise: Promise<string> | null = null;
 async function secret(): Promise<string> {
   if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
   if (cachedSecret) return cachedSecret;
-  const row = await db.meta.findUnique({ where: { id: "sessionSecret" } }).catch(() => null);
-  if (row?.value) { cachedSecret = row.value as string; return row.value as string; }
-  const generated = crypto.randomBytes(48).toString("hex");
-  await withBatch(async () => {
-    const again = await db.meta.findUnique({ where: { id: "sessionSecret" } }).catch(() => null);
-    if (again?.value) { cachedSecret = again.value; return; }
-    await db.meta.create({ data: { id: "sessionSecret", value: generated } });
-    cachedSecret = generated;
-  });
-  return cachedSecret!;
+  // Once-per-instance lookup, deduped: concurrent cold requests share one
+  // store read instead of each hitting Blob for the same secret row.
+  if (!secretPromise) {
+    secretPromise = (async () => {
+      const row = await db.meta.findUnique({ where: { id: "sessionSecret" } }).catch(() => null);
+      if (row?.value) { cachedSecret = row.value as string; return cachedSecret; }
+      const generated = crypto.randomBytes(48).toString("hex");
+      await withBatch(async () => {
+        const again = await db.meta.findUnique({ where: { id: "sessionSecret" } }).catch(() => null);
+        if (again?.value) { cachedSecret = again.value; return; }
+        await db.meta.create({ data: { id: "sessionSecret", value: generated } });
+        cachedSecret = generated;
+      });
+      return cachedSecret!;
+    })().catch((e) => { secretPromise = null; throw e; });
+  }
+  return secretPromise;
 }
 const sign = async (v: string) => crypto.createHmac("sha256", await secret()).update(v).digest("hex");
 const SESSION_DAYS = 7;
@@ -50,6 +58,12 @@ export async function currentUser() {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   const u = await db.user.findUnique({ where: { id } });
   if (!u || !u.isActive) return null;
+  return sessionUserFor(u);
+}
+/* Build the session user from an already-fetched user row (caller checks
+   isActive / credentials). Login uses this to avoid re-reading the user
+   row + re-verifying the just-set cookie via currentUser(). */
+export async function sessionUserFor(u: { id: string; name: string; email: string; role: string; roleId?: string | null }) {
   // Fresh role lookup every request: permission changes apply immediately.
   let roleRow = u.roleId ? await db.role.findUnique({ where: { id: u.roleId } }) : null;
   if (!roleRow) {

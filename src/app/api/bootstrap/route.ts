@@ -4,6 +4,7 @@ import { ensureSeed } from "@/lib/seed";
 import { currentUser, hasModule } from "@/lib/auth";
 import { autoCompleteDue } from "@/lib/timing";
 import { buildAggregates } from "@/lib/aggregates";
+import { paymentVerificationOf } from "@/lib/order-helpers";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export async function GET() { try { return await handleGet(); } catch (e) { console.error("bootstrap failed", e); return NextResponse.json({ error: "Failed to load data — please retry." }, { status: 500 }); } }
 async function handleGet() {
@@ -27,7 +28,7 @@ async function handleGet() {
     (can("orders") || can("kitchen") || can("pos") || can("dashboard") || can("payments") || can("reports") || can("customers"))
       ? db.order.findMany({ where: { restaurantId: RID }, include: { items: true, payments: true, table: true, customer: true }, orderBy: { createdAt: "desc" } }) : [],
     (can("payments") || can("reports") || can("dashboard") || can("cash")) ? db.payment.findMany({ where: { restaurantId: RID }, include: { order: true }, orderBy: { createdAt: "desc" } }) : [],
-    can("notifications") ? db.notification.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 50 }) : [],
+    can("notifications") ? db.notification.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 200 }) : [],
     (can("settings") || can("reports")) ? db.activityLog.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 100 })
       : can("dashboard") ? db.activityLog.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 10 }) : [],
     db.notificationRead.findMany({ where: { userId: user.id } }).catch(() => []),
@@ -63,6 +64,14 @@ async function handleGet() {
 
   const seeCustomers = can("customers") || can("pos") || can("offers");
   const seePayments = can("payments") || can("reports") || can("pos");
+  // Kitchen-scoped view: kitchen display without the wider modules. Such
+  // users must not receive delivery addresses, payment references,
+  // customer identity or non-kitchen notifications (see below).
+  const kitchenScoped = !user.isSuperAdmin && user.roleKey !== "ADMIN" && can("kitchen")
+    && !can("payments") && !can("customers") && !can("pos") && !can("dashboard") && !can("reports");
+  // Recipe/inventory cost is margin data: inventory/menu/reports only
+  // (a cashier with POS/dashboard/purchases does not see costs).
+  const seeCost = can("inventory") || can("menu") || can("reports");
   const slimOrder = (o: any) => ({
     id: o.id, number: o.number, channel: o.channel, status: o.status, paymentStatus: o.paymentStatus,
     tableId: o.tableId || null, customerId: seeCustomers ? (o.customerId || null) : null,
@@ -70,19 +79,26 @@ async function handleGet() {
     discountAmount: o.discountAmount || 0, taxRate: o.taxRate || 0, taxAmount: o.taxAmount || 0,
     serviceCharge: o.serviceCharge || 0, total: o.total, paidAmount: o.paidAmount || 0,
     branchId: o.branchId || null,
-    deliveryAddress: o.deliveryAddress || null, deliveryCharge: o.deliveryCharge || 0,
+    deliveryAddress: kitchenScoped ? null : (o.deliveryAddress || null), deliveryCharge: o.deliveryCharge || 0,
     deliveryStatus: o.deliveryStatus || null, riderId: o.riderId || null, riderName: o.riderName || null,
-    paymentMethod: o.paymentMethod || null, paymentReference: o.paymentReference || null,
+    paymentMethod: o.paymentMethod || null, paymentReference: kitchenScoped ? null : (o.paymentReference || null),
+    paymentVerification: paymentVerificationOf(o),
+    paymentVerifiedBy: kitchenScoped ? null : (o.paymentVerifiedBy || null),
+    paymentVerifiedAt: o.paymentVerifiedAt || null,
+    paymentVerificationNote: kitchenScoped ? null : (o.paymentVerificationNote || null),
+    serviceChargeApplied: o.serviceChargeApplied !== undefined && o.serviceChargeApplied !== null ? !!o.serviceChargeApplied : null,
     promoCode: o.promoCode || null, promoDiscount: o.promoDiscount || 0,
     loyaltyPointsRedeemed: o.loyaltyPointsRedeemed || 0, loyaltyDiscount: o.loyaltyDiscount || 0,
     loyaltyPointsEarned: o.loyaltyPointsEarned || 0,
-    note: o.note || null, cancelReason: o.cancelReason || null, createdByName: o.createdByName || null,
+    note: o.note || null, cancelReason: o.cancelReason || null,
+    // "Online order — <customer name>" must not leak the name to kitchen.
+    createdByName: kitchenScoped ? String(o.createdByName || "").replace(/^Online order — .*$/, "Online order") || null : (o.createdByName || null),
     createdAt: o.createdAt, completedAt: o.completedAt || null,
     estimatedReadyAt: o.estimatedReadyAt || null, estimatedCompleteAt: o.estimatedCompleteAt || null,
     items: (o.items || []).map((i: any) => ({ id: i.id, menuItemId: i.menuItemId, nameSnapshot: i.nameSnapshot, priceSnapshot: i.priceSnapshot, quantity: i.quantity, note: i.note || null, station: i.station, status: i.status })),
     payments: seePayments ? (o.payments || []).map((p: any) => ({ id: p.id, method: p.method, amount: p.amount, isRefund: !!p.isRefund, reason: p.reason || null, reference: p.reference || null, createdByName: p.createdByName || null, createdAt: p.createdAt })) : [],
     table: o.table ? { id: o.table.id, name: o.table.name, zone: o.table.zone } : null,
-    customer: seeCustomers && o.customer ? { id: o.customer.id, name: o.customer.name, phone: o.customer.phone || null } : null,
+    customer: !kitchenScoped && seeCustomers && o.customer ? { id: o.customer.id, name: o.customer.name, phone: o.customer.phone || null } : null,
   });
   // Trimmed list for speed: latest 150 + every active/unpaid order (never
   // hide work in progress). Reports use server aggregates over ALL orders.
@@ -92,6 +108,7 @@ async function handleGet() {
     if (["CONFIRMED", "PREPARING", "READY", "SERVED"].includes(o.status)) keepIds.add(o.id);
     if (o.channel === "DELIVERY" && o.deliveryStatus && o.deliveryStatus !== "DELIVERED" && o.status !== "CANCELLED") keepIds.add(o.id);
     if (can("payments") && o.status !== "CANCELLED" && o.paymentStatus !== "PAID") keepIds.add(o.id);
+    if (can("payments") && paymentVerificationOf(o) === "PENDING") keepIds.add(o.id);
   });
   const orders = allOrders.filter((o: any) => keepIds.has(o.id)).map(slimOrder);
   const payments = can("payments") || can("reports")
@@ -109,11 +126,35 @@ async function handleGet() {
 
   const readSet = new Set((myReads || []).map((r: any) => r.notificationId));
   const scrub = !seeCustomers;
+  // Notifications scoped by the modules each type belongs to. Kitchen
+  // (kitchen-scoped) sees ORDER/STOCK/DELIVERY only, with address, phone
+  // and payment reference stripped from bodies.
+  const NOTIF_MODULES: Record<string, string[]> = {
+    ORDER: ["orders", "kitchen", "pos", "dashboard"], STOCK: ["inventory", "kitchen", "menu"],
+    DELIVERY: ["delivery", "orders", "kitchen"], TABLE: ["tables", "pos", "orders", "dashboard"],
+    PAYMENT: ["payments", "cash"], RESERVATION: ["reservations", "tables"],
+    CASH: ["cash"], EXPENSE: ["expenses"], PURCHASE: ["purchases", "inventory"],
+  };
+  const notifAllowed = (type: string) => {
+    if (user.isSuperAdmin || user.roleKey === "ADMIN") return true;
+    if (kitchenScoped) return ["ORDER", "STOCK", "DELIVERY"].includes(type);
+    const mods = NOTIF_MODULES[type];
+    return !mods || mods.some(m => can(m));
+  };
+  const stripKitchenBody = (body: string) => String(body || "")
+    .replace(/\(ref [^)]*\)/gi, "")                       // payment reference
+    .replace(/\bref(?:erence)?[:#]?\s*\S+/gi, "")
+    .replace(/will deliver to .+$/i, "will deliver this order.")
+    .replace(/\([^)]*\d{7,}[^)]*\)/g, "")                  // (phone)
+    .replace(/(\+?\d[\d\s-]{8,}\d)/g, "")                // bare phone
+    .replace(/\s{2,}/g, " ").trim();
   const slimNotifications = notifications
-    .filter((n: any) => can("payments") || can("dashboard") || n.type !== "PAYMENT")
+    .filter((n: any) => notifAllowed(n.type))
+    .slice(0, 50)
     .map((n: any) => ({
       id: n.id, type: n.type, title: n.title,
-      body: scrub ? String(n.body || "").replace(/\([^)]*\d{7,}[^)]*\)/g, "").replace(/\b\d{10,}\b/g, "") : n.body,
+      body: kitchenScoped ? stripKitchenBody(n.body)
+        : scrub ? String(n.body || "").replace(/\([^)]*\d{7,}[^)]*\)/g, "").replace(/\b\d{10,}\b/g, "") : n.body,
       createdAt: n.createdAt,
       isRead: !!n.isRead || readSet.has(n.id), // per-user read state (legacy global read kept)
     }));
@@ -151,13 +192,13 @@ async function handleGet() {
       station: m.station, dietaryTags: m.dietaryTags, prepMinutes: m.prepMinutes,
       description: m.description || null, isAvailable: m.isAvailable,
       imageUrl: m.imageUrl || null, branchId: m.branchId || null,
-      recipe: (m.recipe || []).map((r: any) => ({ id: r.id, inventoryItemId: r.inventoryItemId, quantity: r.quantity, inventoryItem: r.inventoryItem ? { id: r.inventoryItem.id, name: r.inventoryItem.name, unit: r.inventoryItem.unit, costPerUnit: (can("menu") || can("inventory") || can("reports") || can("dashboard")) ? r.inventoryItem.costPerUnit : 0 } : null })),
+      recipe: (m.recipe || []).map((r: any) => ({ id: r.id, inventoryItemId: r.inventoryItemId, quantity: r.quantity, inventoryItem: r.inventoryItem ? { id: r.inventoryItem.id, name: r.inventoryItem.name, unit: r.inventoryItem.unit, costPerUnit: seeCost ? r.inventoryItem.costPerUnit : 0 } : null })),
     })),
     tables,
-    customers: seeCustomers ? customers.map((c: any) => ({ id: c.id, name: c.name, phone: c.phone || null, email: c.email || null, notes: c.notes || null, loyaltyPoints: c.loyaltyPoints || 0, createdAt: c.createdAt })) : [],
+    customers: seeCustomers ? customers.map((c: any) => ({ id: c.id, name: c.name, phone: c.phone || null, email: c.email || null, notes: c.notes || null, loyaltyPoints: c.loyaltyPoints || 0, hasLoyaltyCode: !!c.loyaltyCodeHash, createdAt: c.createdAt })) : [],
     inventory: inventory.map((i: any) => ({
       id: i.id, name: i.name, unit: i.unit, stockQty: i.stockQty, reorderLevel: i.reorderLevel,
-      costPerUnit: (can("inventory") || can("dashboard") || can("purchases") || can("menu") || can("reports")) ? i.costPerUnit : 0,
+      costPerUnit: seeCost ? i.costPerUnit : 0,
     })),
     staff: can("staff") ? staff : [],
     orders, payments,

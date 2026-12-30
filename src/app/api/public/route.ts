@@ -8,8 +8,8 @@ import crypto from "crypto";
 import { orderEditToken, editTokenHash } from "@/lib/auth";
 import { currencySymbol } from "@/lib/currency";
 import { rateLimitCount, rateLimitHit, clientIp } from "@/lib/ratelimit";
-import { deliveryChargeFor, enabledPaymentMethods, loyaltyConfig, normalizePaymentMethods } from "@/lib/features";
-import { priceOffers, commitOffers, reservationConflict, mainBranch } from "@/lib/order-helpers";
+import { deliveryChargeFor, enabledPaymentMethods, loyaltyConfig, normalizePaymentMethods, promoDiscount } from "@/lib/features";
+import { priceOffers, commitOffers, reservationConflict, mainBranch, verifyLoyaltyCode, stockShortagesFor, deductRecipeStock, restoreOrderStock, validateReservation, paymentVerificationOf, inMainBranch } from "@/lib/order-helpers";
 
 
 // Public customer ordering API — same database as the staff dashboard.
@@ -25,40 +25,83 @@ async function handleGet(req: NextRequest) {
     promoCode: o.promoCode || null, promoDiscount: o.promoDiscount || 0,
     loyaltyDiscount: o.loyaltyDiscount || 0, discountAmount: o.discountAmount || 0,
     paymentMethod: o.paymentMethod || null,
+    paymentVerification: paymentVerificationOf(o),
     note: o.channel === "DELIVERY" ? null : (o.note || null),
     editable: ["CONFIRMED", "PREPARING"].includes(o.status), itemsEditable: o.status === "CONFIRMED",
     createdAt: o.createdAt, estimatedReadyAt: o.estimatedReadyAt || null, estimatedCompleteAt: o.estimatedCompleteAt || null, estimatedMinutes: o.estimatedMinutes || null, prepMinutes: o.prepMinutes || null, queueDelayMinutes: o.queueDelayMinutes || 0,
     items: o.items.filter((i: any) => i.status !== "CANCELLED").map((i: any) => ({ menuItemId: i.menuItemId, name: i.nameSnapshot, quantity: i.quantity, price: i.priceSnapshot, status: i.status })) });
-  // ALL active orders (pinned Recent orders on /order) — safe fields only, newest first, no cap.
+  // Minimal public order row: the ONLY shape strangers get. No items,
+  // note, promo, payment method/reference or customer facts — full detail
+  // requires the order's edit token via ?mine=id:token (see below).
+  const minimalOrder = (o: any) => ({
+    id: o.id, number: o.number, status: o.status, paymentStatus: o.paymentStatus,
+    channel: o.channel, tableName: o.table?.name || null, total: o.total,
+    createdAt: o.createdAt,
+    estimatedReadyAt: o.estimatedReadyAt || null, estimatedCompleteAt: o.estimatedCompleteAt || null,
+    estimatedMinutes: o.estimatedMinutes || null, prepMinutes: o.prepMinutes || null,
+    queueDelayMinutes: o.queueDelayMinutes || 0,
+    pinExpiresAt: new Date(new Date(o.createdAt).getTime() + 60 * 60 * 1000).toISOString(),
+    deliveryStatus: o.deliveryStatus || null,
+  });
+  const tokenValid = (o: any, token?: string | null) => {
+    if (!token || !o?.editTokenHash) return false;
+    const a = Buffer.from(editTokenHash(token)), b = Buffer.from(String(o.editTokenHash));
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  };
+  // ALL active orders (pinned Recent orders on /order) — minimal fields
+  // only, newest first. Pin expiration: 1 hour from placement (display).
   const activeOrders = async () => {
-    const rows = await db.order.findMany({ where: { restaurantId: RID, status: { in: ["CONFIRMED", "PREPARING", "READY", "SERVED"] } }, include: { items: true, table: true }, orderBy: { createdAt: "desc" } });
-    // Pin expiration: 1 hour from placement — display only, order data stays in dashboard.
+    const rows = await db.order.findMany({ where: { restaurantId: RID, status: { in: ["CONFIRMED", "PREPARING", "READY", "SERVED"] } }, include: { table: true }, orderBy: { createdAt: "desc" } });
     const cutoff = Date.now() - 60 * 60 * 1000;
-    return rows.filter((o: any) => new Date(o.createdAt).getTime() >= cutoff)
-      .map((o: any) => ({ ...safeOrder(o), pinExpiresAt: new Date(new Date(o.createdAt).getTime() + 60 * 60 * 1000).toISOString() }));
+    return rows.filter((o: any) => new Date(o.createdAt).getTime() >= cutoff).map(minimalOrder);
   };
   if (req.nextUrl.searchParams.get("active")) {
     return NextResponse.json({ activeOrders: await activeOrders() });
   }
+  // Own orders with proof: ?mine=id:editToken,id2:editToken2 — entries with
+  // a valid token get the full safeOrder (+ mine:true); invalid/missing
+  // token entries fall back to the minimal row (+ mine:false).
+  const mine = req.nextUrl.searchParams.get("mine");
+  if (mine) {
+    const orders = [];
+    for (const entry of mine.split(",").filter(Boolean).slice(0, 50)) {
+      const sep = entry.indexOf(":");
+      const id = sep >= 0 ? entry.slice(0, sep) : entry;
+      const token = sep >= 0 ? entry.slice(sep + 1) : null;
+      const o = await db.order.findUnique({ where: { id }, include: { items: true, table: true } });
+      if (!o || o.restaurantId !== RID) continue;
+      orders.push(tokenValid(o, token) ? { ...safeOrder(o), mine: true } : { ...minimalOrder(o), mine: false });
+    }
+    return NextResponse.json({ orders });
+  }
   const orderIds = req.nextUrl.searchParams.get("orderIds");
   if (orderIds) {
-    const ids = orderIds.split(",").filter(Boolean);
     const orders = [];
-    for (const id of ids) {
+    for (const entry of orderIds.split(",").filter(Boolean).slice(0, 50)) {
+      const sep = entry.indexOf(":");
+      const id = sep >= 0 ? entry.slice(0, sep) : entry;
+      const token = sep >= 0 ? entry.slice(sep + 1) : null;
       const o = await db.order.findUnique({ where: { id }, include: { items: true, table: true } });
-      if (o) orders.push(safeOrder(o));
+      if (o && o.restaurantId === RID) orders.push(tokenValid(o, token) ? safeOrder(o) : minimalOrder(o));
     }
     return NextResponse.json({ orders });
   }
   const orderId = req.nextUrl.searchParams.get("orderId");
   if (orderId) {
     const o = await db.order.findUnique({ where: { id: orderId }, include: { items: true, table: true } });
-    if (!o) return NextResponse.json({ error: "Order not found" }, { status: 404 });
-    return NextResponse.json({ order: safeOrder(o) });
+    if (!o || o.restaurantId !== RID) return NextResponse.json({ error: "Order not found" }, { status: 404 });
+    const token = req.nextUrl.searchParams.get("editToken");
+    return NextResponse.json({ order: tokenValid(o, token) ? safeOrder(o) : minimalOrder(o) });
   }
   const pointsPhone = req.nextUrl.searchParams.get("pointsPhone");
   if (pointsPhone) {
+    // Points are private: phone + the customer's loyalty code (set by
+    // staff) are both required. Same error for unknown phone / no code
+    // set / wrong code, so this cannot probe who is a customer.
+    const code = req.nextUrl.searchParams.get("loyaltyCode") || req.nextUrl.searchParams.get("code");
     const c = await db.customer.findUnique({ where: { phone: pointsPhone.trim() } });
+    if (!verifyLoyaltyCode(c, code))
+      return NextResponse.json({ error: "Enter your loyalty code (given by the restaurant) to view points for this phone number.", codeRequired: true }, { status: 403 });
     const setting0 = await db.setting.findUnique({ where: { restaurantId: RID } });
     return NextResponse.json({ points: c?.loyaltyPoints || 0, pointValue: loyaltyConfig(setting0).pointValue });
   }
@@ -100,35 +143,6 @@ async function handleGet(req: NextRequest) {
 }
 
 
-async function adjustRecipeStock(lines: { menuItemId: string; quantity: number }[], restore: boolean) {
-  for (const line of lines) {
-    const recipe = await db.recipeIngredient.findMany({ where: { menuItemId: line.menuItemId }, include: { inventoryItem: true } });
-    for (const r of recipe) {
-      const next = Math.max(0, money(r.inventoryItem.stockQty + r.quantity * line.quantity * (restore ? 1 : -1)));
-      await db.inventoryItem.update({ where: { id: r.inventoryItemId }, data: { stockQty: next } });
-      if (!restore && next <= r.inventoryItem.reorderLevel)
-        await db.notification.create({ data: { restaurantId: RID, type: "STOCK", title: "Low stock: " + r.inventoryItem.name, body: `${r.inventoryItem.name} is at ${next} ${r.inventoryItem.unit} (reorder level ${r.inventoryItem.reorderLevel}).` } });
-    }
-  }
-}
-
-async function stockShortages(lines: { menuItemId: string; quantity: number }[], restoreLines: { menuItemId: string; quantity: number }[] = []) {
-  const map = new Map<string, { name: string; unit: string; required: number; available: number }>();
-  const add = async (ls: { menuItemId: string; quantity: number }[], sign: number) => {
-    for (const line of ls) {
-      const recipe = await db.recipeIngredient.findMany({ where: { menuItemId: line.menuItemId }, include: { inventoryItem: true } });
-      for (const r of recipe) {
-        const cur = map.get(r.inventoryItemId) || { name: r.inventoryItem.name, unit: r.inventoryItem.unit, required: 0, available: r.inventoryItem.stockQty };
-        if (sign > 0) cur.required = money(cur.required + r.quantity * line.quantity);
-        else cur.available = money(cur.available + r.quantity * line.quantity);
-        map.set(r.inventoryItemId, cur);
-      }
-    }
-  };
-  await add(lines, 1); await add(restoreLines, -1);
-  return [...map.values()].filter(x => x.required > x.available);
-}
-
 // Edit a pinned active order from the order page.
 // Items only before PREPARING; note/table also while PREPARING; never after.
 async function handleEditOrder(body: any) {
@@ -147,7 +161,8 @@ async function handleEditOrder(body: any) {
   // Only the device that placed the order (holding its edit token) may
   // edit it. Knowing the order id from the recent list is not enough.
   const tokenOk = !!d.editToken && !!o.editTokenHash &&
-    crypto.timingSafeEqual(Buffer.from(editTokenHash(d.editToken)), Buffer.from(o.editTokenHash));
+    Buffer.from(editTokenHash(d.editToken)).length === Buffer.from(String(o.editTokenHash)).length &&
+    crypto.timingSafeEqual(Buffer.from(editTokenHash(d.editToken)), Buffer.from(String(o.editTokenHash)));
   if (!tokenOk) return NextResponse.json({ error: "This order can only be edited from the device that placed it." }, { status: 403 });
   if (!["CONFIRMED", "PREPARING"].includes(o.status))
     return NextResponse.json({ error: "This order can no longer be edited (" + o.status.toLowerCase() + ")." }, { status: 409 });
@@ -163,7 +178,9 @@ async function handleEditOrder(body: any) {
     if (o.channel !== "DINE_IN") return NextResponse.json({ error: "Table can only be changed for dine-in orders." }, { status: 400 });
     if (!d.tableId) return NextResponse.json({ error: "Select a table." }, { status: 400 });
     const table = await db.diningTable.findUnique({ where: { id: d.tableId } });
-    if (!table) return NextResponse.json({ error: "That table no longer exists." }, { status: 400 });
+    if (!table || table.restaurantId !== RID) return NextResponse.json({ error: "That table no longer exists." }, { status: 400 });
+    // Public ordering is the main branch only (null branchId = main).
+    if (!inMainBranch(table, await mainBranch())) return NextResponse.json({ error: "That table is at another branch. Please choose a table here." }, { status: 400 });
     if (table.status === "CLEANING") return NextResponse.json({ error: `Table ${table.name} is being cleaned.` }, { status: 400 });
     if (table.status === "RESERVED") return NextResponse.json({ error: `Table ${table.name} is reserved.` }, { status: 400 });
     newTableId = d.tableId;
@@ -173,39 +190,76 @@ async function handleEditOrder(body: any) {
   let totals: any = {};
   let est: any = {};
   if (itemsChanged) {
-    const menu = await db.menuItem.findMany({ where: { id: { in: d.items!.map(i => i.menuItemId) }, isActive: true, isAvailable: true } });
+    const main = await mainBranch();
+    const menu = await db.menuItem.findMany({ where: { id: { in: d.items!.map(i => i.menuItemId) }, restaurantId: RID, isActive: true, isAvailable: true } });
     const byId = Object.fromEntries(menu.map((m: any) => [m.id, m]));
-    for (const i of d.items!) if (!byId[i.menuItemId]) return NextResponse.json({ error: "An item is no longer available." }, { status: 400 });
-    const oldLines = o.items.filter((i: any) => i.status !== "CANCELLED" && i.menuItemId)
-      .map((i: any) => ({ menuItemId: i.menuItemId, quantity: i.quantity }));
-    const shortages = await stockShortages(d.items!, oldLines);
+    for (const i of d.items!) {
+      if (!byId[i.menuItemId]) return NextResponse.json({ error: "An item is no longer available." }, { status: 400 });
+      if (!inMainBranch(byId[i.menuItemId], main)) return NextResponse.json({ error: byId[i.menuItemId].name + " is only available at another branch." }, { status: 400 });
+    }
+    // Shortage check counts this order's exact deducted stock as available
+    // again (it is restored below before the new deduction).
+    const shortages = await stockShortagesFor(d.items!, o.stockDeducted || null);
     if (shortages.length && (setting?.stockPolicy || "WARN") === "BLOCK")
       return NextResponse.json({ error: "Sorry, an item just sold out. Please adjust your order or ask at the counter." }, { status: 409 });
     if (shortages.length)
       await db.notification.create({ data: { restaurantId: RID, type: "STOCK", title: "Stock short on edited order " + o.number, body: shortages.map(x => `${x.name}: needed ${x.required} ${x.unit}, had ${x.available}`).join("; ") + ". Edit was still saved (warn mode)." } });
-    // Restore old recipe stock, replace items, deduct new stock
-    await adjustRecipeStock(oldLines, true);
+    // Restore exactly what this order deducted, replace items, deduct the
+    // new lines and record the new exact deduction on the order.
+    await restoreOrderStock(o);
     await db.orderItem.deleteMany({ where: { orderId: o.id } });
     for (const i of d.items!)
       await db.orderItem.create({ data: { orderId: o.id, menuItemId: i.menuItemId, nameSnapshot: byId[i.menuItemId].name, priceSnapshot: byId[i.menuItemId].price, quantity: i.quantity, station: byId[i.menuItemId].station, status: "QUEUED" } });
-    await adjustRecipeStock(d.items!, false);
+    const { deducted, lowStock } = await deductRecipeStock(d.items!);
+    for (const low of lowStock)
+      await db.notification.create({ data: { restaurantId: RID, type: "STOCK", title: "Low stock: " + low.name, body: `${low.name} is at ${low.stockQty} ${low.unit} (reorder level ${low.reorderLevel}).` } });
     const subtotal = money(d.items!.reduce((sum, i) => sum + byId[i.menuItemId].price * i.quantity, 0));
     let manualDiscount = o.discountType === "PERCENT" ? subtotal * Math.min(100, o.discountValue || 0) / 100
       : o.discountType === "FIXED" ? (o.discountValue || 0) : 0;
     manualDiscount = money(Math.min(subtotal, manualDiscount));
-    // Promo % re-prices on the new subtotal; loyalty + delivery charge
-    // stay as originally agreed with the customer.
-    let promoAmt = o.promoDiscount || 0;
+    // Promo fully re-validated on the new subtotal (expiry, minimum,
+    // usage limit excluding this order's own use; percent AND fixed
+    // re-price). If it no longer qualifies the discount drops to 0 but
+    // the code/use stay on the order, so editing back up can restore it.
+    let promoAmt = 0;
     if (o.promoCode) {
       const rows = await db.promoCode.findMany({ where: { restaurantId: RID, code: o.promoCode } });
-      if (rows[0]?.type === "PERCENT") promoAmt = money(subtotal * Math.min(100, rows[0].value) / 100);
+      if (rows[0]) {
+        const r = promoDiscount(rows[0], subtotal, undefined, { usedCountOverride: Math.max(0, (rows[0].usedCount || 0) - 1) });
+        promoAmt = "error" in r ? 0 : r.amount;
+      }
     }
-    const discountAmount = money(Math.min(subtotal, manualDiscount + promoAmt + (o.loyaltyDiscount || 0)));
+    // Loyalty discount capped by what is left of the new subtotal; points
+    // that no longer buy any discount are returned to the customer.
+    const loyaltyAmt = money(Math.min(o.loyaltyDiscount || 0, Math.max(0, subtotal - manualDiscount - promoAmt)));
+    let loyaltyPointsRedeemed = o.loyaltyPointsRedeemed || 0;
+    const pointValue = loyaltyConfig(setting).pointValue;
+    if (pointValue > 0 && loyaltyPointsRedeemed > 0) {
+      const needed = loyaltyAmt > 0 ? Math.min(loyaltyPointsRedeemed, Math.ceil(loyaltyAmt / pointValue)) : 0;
+      if (needed < loyaltyPointsRedeemed && o.customerId) {
+        const back = loyaltyPointsRedeemed - needed;
+        const c = await db.customer.findUnique({ where: { id: o.customerId } });
+        if (c) {
+          await db.customer.update({ where: { id: c.id }, data: { loyaltyPoints: (c.loyaltyPoints || 0) + back } });
+          await db.loyaltyEntry.create({ data: { restaurantId: RID, customerId: c.id, orderId: o.id, type: "REDEEM_REVERSAL", points: back, note: "Order edited — unused redeemed points returned" } });
+        }
+        loyaltyPointsRedeemed = needed;
+      }
+    }
+    const discountAmount = money(Math.min(subtotal, manualDiscount + promoAmt + loyaltyAmt));
     const taxRate = setting?.taxEnabled ? setting.taxRate : 0;
     const taxAmount = money((subtotal - discountAmount) * taxRate / 100);
-    const serviceCharge = money((subtotal - discountAmount) * (setting?.serviceChargeRate || 0) / 100);
-    const total = money(subtotal - discountAmount + taxAmount + serviceCharge + (o.deliveryCharge || 0));
-    totals = { subtotal, discountAmount, promoDiscount: promoAmt, taxRate, taxAmount, serviceCharge, total };
+    // Service charge follows the ORIGINAL order's flag (stored at
+    // creation; legacy orders infer from a charged amount or a live
+    // setting rate) — never newly imposed / silently dropped on edit.
+    const serviceChargeApplied = o.serviceChargeApplied !== undefined && o.serviceChargeApplied !== null
+      ? !!o.serviceChargeApplied
+      : (o.serviceCharge || 0) > 0 || (setting?.serviceChargeRate || 0) > 0;
+    const serviceCharge = serviceChargeApplied ? money((subtotal - discountAmount) * (setting?.serviceChargeRate || 0) / 100) : 0;
+    // Delivery charge re-priced against the free-delivery threshold.
+    const deliveryCharge = o.channel === "DELIVERY" ? deliveryChargeFor(setting, subtotal - discountAmount) : 0;
+    const total = money(subtotal - discountAmount + taxAmount + serviceCharge + deliveryCharge);
+    totals = { subtotal, discountAmount, promoDiscount: promoAmt, loyaltyDiscount: loyaltyAmt, loyaltyPointsRedeemed, taxRate, taxAmount, serviceCharge, serviceChargeApplied, deliveryCharge, stockDeducted: deducted, total };
     est = estimateTimes(d.items!.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })), new Date(), await queueDelayFor(d.items!.map(i => byId[i.menuItemId].station), o.id));
   }
   const total = totals.total ?? o.total;
@@ -250,6 +304,7 @@ async function handlePost(body: any, ip = "unknown") {
     paymentMethod: z.enum(["CASH", "CARD", "BANK", "EASYPAISA", "JAZZCASH"]).default("CASH"),
     paymentReference: z.string().max(80).optional(),
     promoCode: z.string().max(40).optional(), redeemPoints: z.number().int().min(0).default(0),
+    loyaltyCode: z.string().max(40).optional(),
     items: z.array(z.object({ menuItemId: z.string(), quantity: z.number().int().min(1).max(50) })).min(1),
     clientKey: z.string().max(80).optional(),
   }).safeParse(body);
@@ -267,15 +322,20 @@ async function handlePost(body: any, ip = "unknown") {
   // Occupied tables CAN add another order (same guests ordering more).
   if (d.channel === "DINE_IN" && d.tableId) {
     const table = await db.diningTable.findUnique({ where: { id: d.tableId } });
-    if (!table) return NextResponse.json({ error: "That table no longer exists. Please choose another table." }, { status: 400 });
+    if (!table || table.restaurantId !== RID) return NextResponse.json({ error: "That table no longer exists. Please choose another table." }, { status: 400 });
+    if (!inMainBranch(table, await mainBranch())) return NextResponse.json({ error: "That table is at another branch. Please choose a table here." }, { status: 400 });
     if (table.status === "CLEANING") return NextResponse.json({ error: `Table ${table.name} is being cleaned. Please choose another table.` }, { status: 400 });
     if (table.status === "RESERVED") return NextResponse.json({ error: `Table ${table.name} is reserved. Please choose another table.` }, { status: 400 });
   }
 
   const setting = await db.setting.findUnique({ where: { restaurantId: RID } });
-  const menu = await db.menuItem.findMany({ where: { id: { in: d.items.map(i => i.menuItemId) }, isActive: true, isAvailable: true } });
+  const main0 = await mainBranch();
+  const menu = await db.menuItem.findMany({ where: { id: { in: d.items.map(i => i.menuItemId) }, restaurantId: RID, isActive: true, isAvailable: true } });
   const byId = Object.fromEntries(menu.map((m: any) => [m.id, m]));
-  for (const i of d.items) if (!byId[i.menuItemId]) return NextResponse.json({ error: "An item is no longer available." }, { status: 400 });
+  for (const i of d.items) {
+    if (!byId[i.menuItemId]) return NextResponse.json({ error: "An item is no longer available." }, { status: 400 });
+    if (!inMainBranch(byId[i.menuItemId], main0)) return NextResponse.json({ error: byId[i.menuItemId].name + " is only available at another branch." }, { status: 400 });
+  }
 
   // Spam protection: generous limits (shared restaurant Wi-Fi = one IP),
   // tighter per phone number.
@@ -283,16 +343,21 @@ async function handlePost(body: any, ip = "unknown") {
   if (await rateLimitCount(`pub-phone:${d.phone.replace(/[^0-9]/g, "")}`, WINDOW) >= 6 ||
       await rateLimitCount(`pub-ip:${ip}`, WINDOW) >= 30)
     return NextResponse.json({ error: "Too many orders in a short time. Please wait a few minutes or order at the counter." }, { status: 429 });
-  const shortages = await stockShortages(d.items);
+  const shortages = await stockShortagesFor(d.items);
   if (shortages.length && (setting?.stockPolicy || "WARN") === "BLOCK")
     return NextResponse.json({ error: "Sorry, an item just sold out. Please adjust your order or ask at the counter." }, { status: 409 });
   await rateLimitHit(`pub-phone:${d.phone.replace(/[^0-9]/g, "")}`, WINDOW);
   await rateLimitHit(`pub-ip:${ip}`, WINDOW);
 
-  // Customer record: reuse by phone, else create — shows in dashboard Customers.
+  // Customer record: reuse by phone, else create — shows in dashboard
+  // Customers. An existing customer's name is NEVER overwritten from a
+  // public order (anyone can type any name with someone else's phone).
   let customer = await db.customer.findUnique({ where: { phone: d.phone } });
+  // Redeeming points requires the customer's loyalty code — phone alone
+  // must not let a stranger spend someone else's points.
+  if (d.redeemPoints > 0 && !verifyLoyaltyCode(customer, d.loyaltyCode))
+    return NextResponse.json({ error: "Enter your loyalty code (given by the restaurant) to redeem points for this phone number.", codeRequired: true }, { status: 403 });
   if (!customer) customer = await db.customer.create({ data: { restaurantId: RID, name: d.name, phone: d.phone, notes: d.address || null } });
-  else if (customer.name !== d.name) customer = await db.customer.update({ where: { id: customer.id }, data: { name: d.name } });
 
   // Payment method must be enabled in Settings (manual verification —
   // no gateway, no card numbers; staff confirm in Payments).
@@ -322,6 +387,11 @@ async function handlePost(body: any, ip = "unknown") {
     deliveryAddress: d.channel === "DELIVERY" ? d.address : null,
     deliveryCharge, deliveryStatus: d.channel === "DELIVERY" ? "PENDING" : null, riderId: null, riderName: null,
     paymentMethod: d.paymentMethod, paymentReference: d.paymentReference?.trim() || null,
+    // Manual verification: non-cash (or any reference given) waits for
+    // staff to verify in Payments; plain cash needs no verification.
+    paymentVerification: d.paymentMethod !== "CASH" || d.paymentReference?.trim() ? "PENDING" : "NONE",
+    paymentVerifiedBy: null, paymentVerifiedAt: null,
+    serviceChargeApplied: (setting?.serviceChargeRate || 0) > 0,
     promoCode: priced.promo ? priced.promo.code : null, promoDiscount: priced.promoDiscount,
     loyaltyPointsRedeemed: priced.loyaltyPoints, loyaltyDiscount: priced.loyaltyDiscount,
     discountAmount,
@@ -329,16 +399,12 @@ async function handlePost(body: any, ip = "unknown") {
     clientKey: d.clientKey || null, note: noteParts || null, createdByName: "Online order — " + d.name,
     items: { create: d.items.map(i => ({ menuItemId: i.menuItemId, nameSnapshot: byId[i.menuItemId].name, priceSnapshot: byId[i.menuItemId].price, quantity: i.quantity, station: byId[i.menuItemId].station })) },
   }});
-  // Stock deduction via recipes (same rule as POS)
-  const items = await db.orderItem.findMany({ where: { orderId: order.id } });
-  for (const it of items) {
-    const recipe = await db.recipeIngredient.findMany({ where: { menuItemId: it.menuItemId }, include: { inventoryItem: true } });
-    for (const r of recipe) {
-      const next = Math.max(0, money(r.inventoryItem.stockQty - r.quantity * it.quantity));
-      await db.inventoryItem.update({ where: { id: r.inventoryItemId }, data: { stockQty: next } });
-      if (next <= r.inventoryItem.reorderLevel) await db.notification.create({ data: { restaurantId: RID, type: "STOCK", title: "Low stock: " + r.inventoryItem.name, body: `${r.inventoryItem.name} is at ${next} ${r.inventoryItem.unit} (reorder level ${r.inventoryItem.reorderLevel}).` } });
-    }
-  }
+  // Stock deduction via recipes (same rule as POS); the exact deducted
+  // quantities are recorded so cancel/edit restore precisely that.
+  const { deducted, lowStock } = await deductRecipeStock(d.items);
+  await db.order.update({ where: { id: order.id }, data: { stockDeducted: deducted } });
+  for (const low of lowStock)
+    await db.notification.create({ data: { restaurantId: RID, type: "STOCK", title: "Low stock: " + low.name, body: `${low.name} is at ${low.stockQty} ${low.unit} (reorder level ${low.reorderLevel}).` } });
   await commitOffers(order.id, customer, priced);
   if (d.channel === "DINE_IN" && d.tableId) await db.diningTable.update({ where: { id: d.tableId }, data: { status: "OCCUPIED" } });
   await db.notification.create({ data: { restaurantId: RID, type: "ORDER", title: "Online order " + number, body: `${d.channel.replace("_", " ")} order — ${currencySymbol(setting?.currency)}${Math.round(total).toLocaleString()} · Pay by ${d.paymentMethod.replace("_", " ")}${d.paymentReference ? " (ref " + d.paymentReference.trim() + ")" : ""} — payment pending staff verification.` } });
@@ -360,14 +426,17 @@ async function handleReservation(body: any, ip = "unknown") {
   }).safeParse(body);
   if (!p.success) return NextResponse.json({ error: "Please fill name, phone, table, date, time and guests." }, { status: 400 });
   const d = p.data;
-  const today = new Date().toISOString().slice(0, 10);
-  if (d.date < today) return NextResponse.json({ error: "Please choose today or a future date." }, { status: 400 });
+  // Date/time not in the past (Asia/Karachi) — checked with the table
+  // below via validateReservation (also enforces guests <= seats).
   const WINDOW = 10 * 60 * 1000;
   if (await rateLimitCount(`res-phone:${d.phone.replace(/[^0-9]/g, "")}`, WINDOW) >= 4 ||
       await rateLimitCount(`res-ip:${ip}`, WINDOW) >= 20)
     return NextResponse.json({ error: "Too many reservation requests. Please wait a few minutes or call the restaurant." }, { status: 429 });
   const table = await db.diningTable.findUnique({ where: { id: d.tableId } });
-  if (!table) return NextResponse.json({ error: "That table no longer exists. Please choose another." }, { status: 400 });
+  if (!table || table.restaurantId !== RID) return NextResponse.json({ error: "That table no longer exists. Please choose another." }, { status: 400 });
+  if (!inMainBranch(table, await mainBranch())) return NextResponse.json({ error: "That table is at another branch. Please choose a table here." }, { status: 400 });
+  const invalid = validateReservation({ table, guests: d.guests, date: d.date, time: d.time, status: "PENDING" });
+  if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
   const clash = await reservationConflict(d.tableId, d.date, d.time, 90);
   if (clash) return NextResponse.json({ error: `Table ${table.name} is already reserved on ${d.date} around ${clash.time}. Please pick another time or table.` }, { status: 409 });
   await rateLimitHit(`res-phone:${d.phone.replace(/[^0-9]/g, "")}`, WINDOW);

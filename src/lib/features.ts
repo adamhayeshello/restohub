@@ -38,14 +38,30 @@ export const loyaltyConfig = (setting: any) => ({
   pointValue: Math.max(0, Number(setting?.loyaltyPointValue ?? 1) || 0),
 });
 
+// Today's date in Pakistan (Asia/Karachi) as YYYY-MM-DD — promo expiry and
+// reservation "not in the past" checks must follow restaurant local time,
+// not UTC (which is 5 hours behind PKT).
+export function pktToday(now = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+}
+export function pktNow(): { date: string; minutes: number } {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(new Date());
+  const get = (t: string) => parts.find(p => p.type === t)?.value || "00";
+  return { date: `${get("year")}-${get("month")}-${get("day")}`, minutes: (Number(get("hour")) % 24) * 60 + Number(get("minute")) };
+}
+
 // Promo discount for a subtotal; returns error string when not usable.
-export function promoDiscount(promo: any, subtotal: number, today = new Date().toISOString().slice(0, 10)):
+// opts.usedCountOverride: when re-pricing an order that already consumed
+// one use of this promo (edit), pass usedCount-1 so its own use does not
+// count against the usage limit.
+export function promoDiscount(promo: any, subtotal: number, today = pktToday(), opts?: { usedCountOverride?: number }):
   { amount: number } | { error: string } {
   if (!promo || promo.isActive === false) return { error: "This promo code is not active." };
   if (promo.expiryDate && today > promo.expiryDate) return { error: "This promo code has expired." };
   if (promo.minOrder > 0 && subtotal < promo.minOrder)
     return { error: `This code needs a minimum order of ${Math.round(promo.minOrder).toLocaleString()}.` };
-  if (promo.usageLimit > 0 && (promo.usedCount || 0) >= promo.usageLimit)
+  const used = opts?.usedCountOverride !== undefined ? opts.usedCountOverride : (promo.usedCount || 0);
+  if (promo.usageLimit > 0 && used >= promo.usageLimit)
     return { error: "This promo code has reached its usage limit." };
   const raw = promo.type === "PERCENT" ? subtotal * Math.min(100, promo.value) / 100 : promo.value;
   return { amount: Math.round(Math.min(subtotal, Math.max(0, raw)) * 100) / 100 };
