@@ -38,12 +38,12 @@ async function deductStock(orderId: string, restore = false) {
   }
 }
 
-export async function POST(req: NextRequest) { return withBatch(() => handlePost(req)); }
-async function handlePost(req: NextRequest) {
+export async function POST(req: NextRequest) { const body = await req.json().catch(() => ({})); return withBatch(() => handlePost(body)); }
+async function handlePost(body: any) {
   await ensureSeed();
   const user = await currentUser();
   if (!user) return err("Not signed in", 401);
-  const { action, payload = {} } = await req.json().catch(() => ({}));
+  const { action, payload = {} } = body || {};
   const need = (key: string) => hasModule(user, key);
   const can = (key: string) => hasAction(user, key);
   try {
@@ -93,6 +93,7 @@ async function handlePost(req: NextRequest) {
         if (!o) return err("Order not found.", 404);
         const flow: Record<string, string> = { CONFIRMED: "PREPARING", PREPARING: "READY", READY: "SERVED", SERVED: "COMPLETED" };
         // Kitchen completion is final even if payment is still due — balance stays tracked in Orders/Payments.
+        if (o.status === "COMPLETED") return NextResponse.json({ ok: true, status: "COMPLETED" }); // idempotent
         const next = payload.complete && ["READY", "SERVED"].includes(o.status) ? "COMPLETED" : flow[o.status];
         if (!next) return err("Order cannot advance from " + o.status + ".");
         const itemStatus = next === "PREPARING" ? "PREPARING" : next === "READY" ? "READY" : "SERVED";
@@ -114,6 +115,7 @@ async function handlePost(req: NextRequest) {
         if (!need("kitchen")) return err("Your role cannot use Kitchen Display.", 403);
         const it = await db.orderItem.findUnique({ where: { id: payload.itemId }, include: { order: true } });
         if (!it) return err("Item not found.", 404);
+        if (it.status === "READY" || it.status === "SERVED") return NextResponse.json({ ok: true, status: it.status }); // idempotent double-click
         const next = it.status === "QUEUED" ? "PREPARING" : it.status === "PREPARING" ? "READY" : null;
         if (!next) return err("Item cannot advance from " + it.status + ".");
         await db.orderItem.update({ where: { id: it.id }, data: { status: next } });

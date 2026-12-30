@@ -161,10 +161,9 @@ async function handleEditOrder(body: any) {
   } });
 }
 
-export async function POST(req: NextRequest) { return withBatch(() => handlePost(req)); }
-async function handlePost(req: NextRequest) {
+export async function POST(req: NextRequest) { const body = await req.json().catch(() => ({})); return withBatch(() => handlePost(body)); }
+async function handlePost(body: any) {
   await ensureSeed();
-  const body = await req.json().catch(() => ({}));
   if (body.action === "editOrder") return handleEditOrder(body);
   const p = z.object({
     name: z.string().min(1), phone: z.string().min(7),

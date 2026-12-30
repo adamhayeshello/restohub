@@ -6,6 +6,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { put, get } from "@vercel/blob";
+import { AsyncLocalStorage } from "async_hooks";
 
 const FILE = path.join(process.cwd(), "data", "db.json");
 const BLOB_PATH = "restohub/db.json";
@@ -32,6 +33,9 @@ let dirty = false;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let saveWaiters: (() => void)[] = [];
 let saving: Promise<void> | null = null;
+let etag: string | null = null;
+const txContext = new AsyncLocalStorage<boolean>();
+let txQueue: Promise<unknown> = Promise.resolve();
 
 function normalize(s: Store): Store {
   for (const t of TABLES) s[t] ??= [];
@@ -40,10 +44,13 @@ function normalize(s: Store): Store {
 async function loadFresh(): Promise<Store> {
   if (useBlob()) {
     try {
-      const res: any = await get(BLOB_PATH, { access: "private" });
+      // useCache:false — CDN-cached reads were the kitchen revert bug:
+      // an instance loaded a stale whole-store snapshot, mutated one item,
+      // and overwrote newer item statuses written by another instance.
+      const res: any = await get(BLOB_PATH, { access: "private", useCache: false });
       if (res?.stream) {
         const text = await new Response(res.stream).text();
-        if (text) return normalize(JSON.parse(text));
+        if (text) { etag = res.blob?.etag || null; return normalize(JSON.parse(text)); }
       }
     } catch { /* first run: fall through to seed */ }
     const seeded = normalize({} as Store);
@@ -55,7 +62,7 @@ async function loadFresh(): Promise<Store> {
   catch { return normalize({} as Store); }
 }
 async function load(): Promise<Store> {
-  if (store && (dirty || Date.now() - loadedAt < 1500)) return store;
+  if (store && (dirty || txContext.getStore() || Date.now() - loadedAt < 300)) return store;
   store = await loadFresh();
   loadedAt = Date.now();
   return store;
@@ -64,7 +71,8 @@ async function persistNow(): Promise<void> {
   if (!store) return;
   const snapshot = JSON.stringify(store);
   if (useBlob()) {
-    await put(BLOB_PATH, snapshot, { access: "private", allowOverwrite: true, contentType: "application/json", cacheControlMaxAge: 0 });
+    const res: any = await put(BLOB_PATH, snapshot, { access: "private", allowOverwrite: true, contentType: "application/json", cacheControlMaxAge: 0, ...(etag ? { ifMatch: etag } : {}) });
+    etag = res?.etag || etag;
   } else {
     fs.mkdirSync(path.dirname(FILE), { recursive: true });
     const tmp = FILE + ".tmp";
@@ -77,10 +85,35 @@ async function persistNow(): Promise<void> {
 // Coalesce bursts of writes (one order = many row writes) into one persist,
 // but every caller awaits until its write is durably saved.
 let batchDepth = 0;
+// Transaction: serialize in-process, always start from a FRESH origin read,
+// persist with ETag ifMatch (optimistic concurrency). If another instance
+// wrote meanwhile, reload and re-run the whole mutation on fresh data —
+// so rapid kitchen Ready clicks can never overwrite each other.
 export async function withBatch<T>(fn: () => Promise<T>): Promise<T> {
-  batchDepth++;
-  try { return await fn(); }
-  finally { batchDepth--; if (batchDepth === 0 && dirty) await save(); }
+  if (txContext.getStore()) { batchDepth++; try { return await fn(); } finally { batchDepth--; } }
+  const run = async (): Promise<T> => txContext.run(true, async () => {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      store = await loadFresh(); loadedAt = Date.now(); dirty = false;
+      batchDepth = 1;
+      try {
+        const result = await fn();
+        batchDepth = 0;
+        if (dirty) await persistNow();
+        return result;
+      } catch (e: any) {
+        batchDepth = 0;
+        const conflict = e?.name === "BlobPreconditionFailedError" || /precondition|etag/i.test(String(e?.message || e));
+        dirty = false;
+        if (conflict && attempt < 11) { await new Promise(r => setTimeout(r, 40 + attempt * 60)); continue; }
+        store = await loadFresh().catch(() => store); loadedAt = Date.now();
+        throw e;
+      }
+    }
+    throw new Error("Database busy — please retry.");
+  });
+  const result = txQueue.then(run, run);
+  txQueue = result.catch(() => undefined);
+  return result;
 }
 function save(): Promise<void> {
   dirty = true;

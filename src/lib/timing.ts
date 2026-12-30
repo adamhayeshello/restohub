@@ -1,4 +1,4 @@
-import { db, RID } from "@/lib/db";
+import { db, RID, withBatch } from "@/lib/db";
 
 /* Per-order timing.
    Ready estimate = longest item prep time + 2 min for each extra unit
@@ -24,7 +24,8 @@ export function estimateTimes(lines: { prepMinutes?: number; quantity: number }[
 const ACTIVE = ["CONFIRMED", "PREPARING", "READY", "SERVED"];
 
 /* Lazy serverless-safe auto-complete, called on API reads/writes. */
-export async function autoCompleteDue() {
+export async function autoCompleteDue() { return withBatch(autoCompleteDueInner); }
+async function autoCompleteDueInner() {
   const now = Date.now();
   const orders = await db.order.findMany({ where: { restaurantId: RID }, include: { items: true } });
   for (const o of orders as any[]) {

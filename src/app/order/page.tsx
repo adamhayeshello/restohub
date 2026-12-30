@@ -145,7 +145,7 @@ export default function OrderPage() {
           📌 Recent orders ({recent.length}) {recentOpen ? "▸ Close" : "◂ Open"}
         </button>
       </div>
-      <div className={`max-w-[1600px] mx-auto px-4 py-6 grid md:grid-cols-[minmax(0,1fr)_360px] gap-6 items-start transition-all ${recentOpen ? "xl:grid-cols-[minmax(0,1fr)_370px_350px]" : "xl:grid-cols-[minmax(0,1fr)_380px]"}`}>
+      <div className={`max-w-[1600px] mx-auto px-4 py-6 grid md:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start ${recentOpen ? "xl:grid-cols-[minmax(0,1fr)_340px_320px]" : "xl:grid-cols-[minmax(0,1fr)_360px]"}`}>
         <section className="min-w-0">
           <div className="no-scrollbar flex gap-2 overflow-x-auto pb-2 -mx-1 px-1">
             {["All", ...data.categories.map((c: any) => c.name)].map((c: string) => (
@@ -180,14 +180,14 @@ export default function OrderPage() {
           {items.length === 0 && <div className="text-center py-14"><p className="font-serif text-2xl">Menu is being set up</p><p className="mt-2 text-sm text-[#8a7a5f]">{(data.menuItems || []).length === 0 ? "No dishes are available yet — please check back soon." : "No items in this category right now."}</p></div>}
         </section>
 
-        <aside className="bg-white rounded-2xl border border-[#e9dcc3] p-5 shadow-sm md:sticky md:top-4">
+        <aside className="min-w-0 bg-white rounded-2xl border border-[#e9dcc3] p-5 shadow-sm md:sticky md:top-4">
           {placed ? (
             <div>
               <p className="text-xs tracking-widest text-[#8a5a1e]">YOUR ORDER</p>
               <h2 className="font-serif text-3xl mt-1">{placed.number}</h2>
               <p className="mt-3 rounded-xl bg-[#faf6ef] border border-[#e9dcc3] px-4 py-3 text-sm font-medium">{statusLabel[placed.status] || placed.status}</p>
               <p className="mt-3 text-sm">Total: <b>{rs(placed.total)}</b> · Payment: <b>{placed.paymentStatus || "UNPAID"}</b></p>
-              {placed.items && <ul className="mt-3 text-sm space-y-1">{placed.items.map((i: any, k: number) => <li key={k} className="flex justify-between"><span>{i.quantity} × {i.name}</span><span>{rs(i.price * i.quantity)}</span></li>)}</ul>}
+              {placed.items && <ul className="mt-3 text-sm space-y-1">{placed.items.map((i: any, k: number) => <li key={k} className="flex justify-between gap-2"><span className="min-w-0">{i.quantity} × {i.name}</span><span className="shrink-0 whitespace-nowrap">{rs(i.price * i.quantity)}</span></li>)}</ul>}
               <p className="mt-3 text-xs text-[#8a7a5f]">This page updates live as the kitchen works on your order.</p>
               <button onClick={() => { setPlaced(null); resetForm(); load(); }} className="mt-4 w-full rounded-full border border-[#2b1d12] py-3 font-medium">Place another order</button>
             </div>
@@ -197,7 +197,7 @@ export default function OrderPage() {
               {cartLines.length === 0
                 ? <p className="text-sm text-[#8a7a5f] mt-2">Your cart is empty — add something delicious.</p>
                 : <ul className="mt-3 space-y-2 text-sm">{cartLines.map(l => (
-                    <li key={l.item.id} className="flex justify-between gap-2"><span>{l.q} × {l.item.name}</span><span className="font-medium">{rs(l.item.price * l.q)}</span></li>))}
+                    <li key={l.item.id} className="flex justify-between gap-2"><span className="min-w-0">{l.q} × {l.item.name}</span><span className="font-medium shrink-0 whitespace-nowrap">{rs(l.item.price * l.q)}</span></li>))}
                   </ul>}
               <div className="border-t border-dashed border-[#e3d5bd] mt-4 pt-3 space-y-1 text-sm">
                 <div className="flex justify-between"><span>Subtotal</span><span>{rs(subtotal)}</span></div>
@@ -234,13 +234,15 @@ export default function OrderPage() {
           )}
         </aside>
 
-        {recentOpen && (<aside className="bg-white rounded-2xl border border-[#e9dcc3] p-5 shadow-sm md:col-span-2 xl:col-span-1 xl:sticky xl:top-4 animate-[fadeSlide_.3s_ease]">
+        {recentOpen && (<>
+          <div className="fixed inset-0 z-40 bg-black/40 xl:hidden" onClick={() => setRecentOpen(false)} />
+          <aside className="fixed inset-y-0 right-0 z-50 w-[min(380px,92vw)] overflow-y-auto bg-white border-l border-[#e9dcc3] p-5 shadow-2xl xl:static xl:z-auto xl:w-auto xl:overflow-visible xl:rounded-2xl xl:border xl:shadow-sm xl:sticky xl:top-4 animate-[fadeSlide_.3s_ease]">
             <div>
               <div className="flex items-center justify-between mb-3"><h2 className="font-serif text-2xl">📌 Recent orders</h2>
                 <span className="flex items-center gap-2"><span className="rounded-full bg-[#2b1d12] text-[#f5ead9] px-3 py-1 text-xs font-semibold">{recent.length} active</span>
                 <button onClick={() => setRecentOpen(false)} aria-label="Close recent orders" className="rounded-full border border-[#e3d5bd] w-8 h-8 text-lg leading-none hover:bg-[#faf6ef]">×</button></span></div>
               {recent.length === 0 && <p className="text-sm text-[#8a7a5f] bg-[#faf6ef] border border-[#e9dcc3] rounded-2xl p-4">No active orders yet — punched orders will pin here.</p>}
-              <div className="space-y-3 max-h-[70vh] xl:max-h-[calc(100vh-190px)] overflow-y-auto pr-1">
+              <div className="space-y-3 max-h-[calc(100vh-180px)] xl:max-h-[calc(100vh-190px)] overflow-y-auto pr-1">
                 {recent.map((o: any) => (
                   <article key={o.id} className="bg-[#2b1d12] text-[#f5ead9] rounded-2xl p-4 shadow-sm">
                     <div className="flex flex-wrap justify-between gap-2">
@@ -248,7 +250,7 @@ export default function OrderPage() {
                       <span className="rounded-full bg-[#c9a86a] text-[#2b1d12] px-3 py-1 text-xs font-semibold">{statusLabel[o.status] || o.status}</span>
                     </div>
                     <ul className="mt-2 text-sm space-y-1 opacity-90">
-                      {(o.items || []).map((i: any, k: number) => <li key={k} className="flex justify-between"><span>{i.quantity} × {i.name}</span><span>{rs(i.price * i.quantity)}</span></li>)}
+                      {(o.items || []).map((i: any, k: number) => <li key={k} className="flex justify-between gap-2"><span className="min-w-0">{i.quantity} × {i.name}</span><span className="shrink-0 whitespace-nowrap">{rs(i.price * i.quantity)}</span></li>)}
                     </ul>
                     {o.estimatedCompleteAt && (() => {
                       const mins = Math.ceil((new Date(o.estimatedCompleteAt).getTime() - Date.now()) / 60000);
@@ -270,7 +272,7 @@ export default function OrderPage() {
               </div>
               <p className="mt-2 text-xs text-[#8a7a5f]">Every punched order pins here and stays until it is complete.</p>
             </div>
-        </aside>)}
+        </aside></>)}
       </div>
       {editing && (
         <div className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-4" onClick={() => setEditing(null)}>
