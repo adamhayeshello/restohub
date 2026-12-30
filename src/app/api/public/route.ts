@@ -1,0 +1,84 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { db, RID, money, withBatch } from "@/lib/db";
+import { ensureSeed } from "@/lib/seed";
+
+
+// Public customer ordering API — same database as the staff dashboard.
+export async function GET(req: NextRequest) {
+  await ensureSeed();
+  const orderId = req.nextUrl.searchParams.get("orderId");
+  if (orderId) {
+    const o = await db.order.findUnique({ where: { id: orderId }, include: { items: true, table: true } });
+    if (!o) return NextResponse.json({ error: "Order not found" }, { status: 404 });
+    return NextResponse.json({ order: { id: o.id, number: o.number, status: o.status, paymentStatus: o.paymentStatus, total: o.total, channel: o.channel, tableName: o.table?.name || null, items: o.items.map((i: any) => ({ name: i.nameSnapshot, quantity: i.quantity, price: i.priceSnapshot, status: i.status })) } });
+  }
+  const [setting, categories, menuItems, tables] = await Promise.all([
+    db.setting.findUnique({ where: { restaurantId: RID } }),
+    db.category.findMany({ where: { restaurantId: RID, isActive: true }, orderBy: { sortOrder: "asc" } }),
+    db.menuItem.findMany({ where: { restaurantId: RID, isActive: true, isAvailable: true }, orderBy: { name: "asc" } }),
+    db.diningTable.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }),
+  ]);
+  return NextResponse.json({
+    restaurantName: setting?.restaurantName || "RestoHub Demo Restaurant",
+    currency: setting?.currency || "PKR",
+    categories: categories.map((c: any) => ({ id: c.id, name: c.name })),
+    menuItems: menuItems.map((m: any) => ({ id: m.id, name: m.name, price: m.price, categoryId: m.categoryId, description: m.description, dietaryTags: m.dietaryTags, prepMinutes: m.prepMinutes })),
+    tables: tables.map((t: any) => ({ id: t.id, name: t.name, seats: t.seats, zone: t.zone, status: t.status })),
+  });
+}
+
+export async function POST(req: NextRequest) { return withBatch(() => handlePost(req)); }
+async function handlePost(req: NextRequest) {
+  await ensureSeed();
+  const body = await req.json().catch(() => ({}));
+  const p = z.object({
+    name: z.string().min(1), phone: z.string().min(7),
+    channel: z.enum(["DINE_IN", "DELIVERY", "TAKEAWAY"]),
+    tableId: z.string().nullable().optional(), address: z.string().optional(), note: z.string().optional(),
+    items: z.array(z.object({ menuItemId: z.string(), quantity: z.number().int().min(1).max(50) })).min(1),
+  }).safeParse(body);
+  if (!p.success) return NextResponse.json({ error: "Please fill name, phone and add at least one item." }, { status: 400 });
+  const d = p.data;
+  if (d.channel === "DINE_IN" && !d.tableId) return NextResponse.json({ error: "Please select your table." }, { status: 400 });
+  if (d.channel === "DELIVERY" && !d.address) return NextResponse.json({ error: "Please enter delivery address." }, { status: 400 });
+
+  const setting = await db.setting.findUnique({ where: { restaurantId: RID } });
+  const menu = await db.menuItem.findMany({ where: { id: { in: d.items.map(i => i.menuItemId) }, isActive: true, isAvailable: true } });
+  const byId = Object.fromEntries(menu.map((m: any) => [m.id, m]));
+  for (const i of d.items) if (!byId[i.menuItemId]) return NextResponse.json({ error: "An item is no longer available." }, { status: 400 });
+
+  // Customer record: reuse by phone, else create — shows in dashboard Customers.
+  let customer = await db.customer.findUnique({ where: { phone: d.phone } });
+  if (!customer) customer = await db.customer.create({ data: { restaurantId: RID, name: d.name, phone: d.phone, notes: d.address || null } });
+
+  const subtotal = money(d.items.reduce((s, i) => s + byId[i.menuItemId].price * i.quantity, 0));
+  const taxRate = setting?.taxEnabled ? setting.taxRate : 0;
+  const taxAmount = money(subtotal * taxRate / 100);
+  const serviceCharge = money(subtotal * (setting?.serviceChargeRate || 0) / 100);
+  const total = money(subtotal + taxAmount + serviceCharge);
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const countToday = await db.order.count({ where: { restaurantId: RID, number: { startsWith: `${setting?.orderPrefix || "RH"}-${stamp}-` } } });
+  const number = `${setting?.orderPrefix || "RH"}-${stamp}-${String(countToday + 1).padStart(4, "0")}`;
+  const noteParts = [d.channel === "DELIVERY" ? "Delivery: " + d.address : null, d.note || null].filter(Boolean).join(" | ");
+  const order = await db.order.create({ data: {
+    restaurantId: RID, number, channel: d.channel === "DELIVERY" ? "DELIVERY" : d.channel,
+    tableId: d.channel === "DINE_IN" ? d.tableId : null, customerId: customer.id,
+    status: "CONFIRMED", subtotal, taxRate, taxAmount, serviceCharge, total,
+    note: noteParts || null, createdByName: "Online order — " + d.name,
+    items: { create: d.items.map(i => ({ menuItemId: i.menuItemId, nameSnapshot: byId[i.menuItemId].name, priceSnapshot: byId[i.menuItemId].price, quantity: i.quantity, station: byId[i.menuItemId].station })) },
+  }});
+  // Stock deduction via recipes (same rule as POS)
+  const items = await db.orderItem.findMany({ where: { orderId: order.id } });
+  for (const it of items) {
+    const recipe = await db.recipeIngredient.findMany({ where: { menuItemId: it.menuItemId }, include: { inventoryItem: true } });
+    for (const r of recipe) {
+      const next = Math.max(0, money(r.inventoryItem.stockQty - r.quantity * it.quantity));
+      await db.inventoryItem.update({ where: { id: r.inventoryItemId }, data: { stockQty: next } });
+    }
+  }
+  if (d.channel === "DINE_IN" && d.tableId) await db.diningTable.update({ where: { id: d.tableId }, data: { status: "OCCUPIED" } });
+  await db.notification.create({ data: { restaurantId: RID, type: "ORDER", title: "Online order " + number, body: `${d.name} (${d.phone}) — ${d.channel.replace("_", " ")} — Rs. ${Math.round(total).toLocaleString()}.` } });
+  await db.activityLog.create({ data: { restaurantId: RID, actorName: d.name, action: "ONLINE_ORDER", detail: number } });
+  return NextResponse.json({ ok: true, orderId: order.id, number, total });
+}

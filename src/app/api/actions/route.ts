@@ -1,0 +1,268 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { db, RID, money, withBatch } from "@/lib/db";
+import { ensureSeed } from "@/lib/seed";
+import { currentUser, canAccess } from "@/lib/auth";
+
+const err = (m: string, s = 400) => NextResponse.json({ error: m }, { status: s });
+async function notify(type: string, title: string, body: string) {
+  await db.notification.create({ data: { restaurantId: RID, type, title, body } });
+}
+async function log(actor: string, action: string, detail: string) {
+  await db.activityLog.create({ data: { restaurantId: RID, actorName: actor, action, detail } });
+}
+async function syncPayment(orderId: string) {
+  const o = await db.order.findUnique({ where: { id: orderId }, include: { payments: true } });
+  if (!o) return null;
+  const paid = money(o.payments.reduce((s: number, p: any) => s + (p.isRefund ? -p.amount : p.amount), 0));
+  const refunded = o.payments.filter((p: any) => p.isRefund).reduce((s: number, p: any) => s + p.amount, 0);
+  const gross = o.payments.filter((p: any) => !p.isRefund).reduce((s: number, p: any) => s + p.amount, 0);
+  const paymentStatus = refunded > 0 && refunded >= gross && gross > 0 ? "REFUNDED" : paid >= o.total ? "PAID" : paid > 0 ? "PARTIAL" : "UNPAID";
+  return db.order.update({ where: { id: orderId }, data: { paidAmount: Math.max(0, paid), paymentStatus } });
+}
+async function deductStock(orderId: string, restore = false) {
+  const items = await db.orderItem.findMany({ where: { orderId } });
+  for (const it of items) {
+    if (!it.menuItemId) continue;
+    const recipe = await db.recipeIngredient.findMany({ where: { menuItemId: it.menuItemId }, include: { inventoryItem: true } });
+    for (const r of recipe) {
+      const delta = r.quantity * it.quantity * (restore ? 1 : -1);
+      const next = money(r.inventoryItem.stockQty + delta);
+      await db.inventoryItem.update({ where: { id: r.inventoryItemId }, data: { stockQty: Math.max(0, next) } });
+      if (!restore && next <= r.inventoryItem.reorderLevel)
+        await notify("STOCK", "Low stock: " + r.inventoryItem.name, `${r.inventoryItem.name} is at ${Math.max(0, next)} ${r.inventoryItem.unit} (reorder level ${r.inventoryItem.reorderLevel}).`);
+    }
+  }
+}
+
+export async function POST(req: NextRequest) { return withBatch(() => handlePost(req)); }
+async function handlePost(req: NextRequest) {
+  await ensureSeed();
+  const user = await currentUser();
+  if (!user) return err("Not signed in", 401);
+  const { action, payload = {} } = await req.json().catch(() => ({}));
+  const need = (key: string) => canAccess(user.role, key);
+  try {
+    switch (action) {
+      case "createOrder": {
+        if (!need("pos")) return err("Your role cannot use POS.", 403);
+        const p = z.object({
+          channel: z.enum(["DINE_IN", "TAKEAWAY"]), tableId: z.string().nullable().optional(),
+          customerId: z.string().nullable().optional(), note: z.string().optional(),
+          discountType: z.enum(["PERCENT", "FIXED"]).nullable().optional(), discountValue: z.number().min(0).default(0),
+          items: z.array(z.object({ menuItemId: z.string(), quantity: z.number().int().min(1), note: z.string().optional() })).min(1),
+        }).parse(payload);
+        if (p.channel === "DINE_IN" && !p.tableId) return err("Select a table for a dine-in order.");
+        const setting = await db.setting.findUnique({ where: { restaurantId: RID } });
+        const menu = await db.menuItem.findMany({ where: { id: { in: p.items.map(i => i.menuItemId) }, isActive: true } });
+        const byId = Object.fromEntries(menu.map((m: any) => [m.id, m]));
+        for (const i of p.items) { if (!byId[i.menuItemId]) return err("A menu item no longer exists."); if (!byId[i.menuItemId].isAvailable) return err(byId[i.menuItemId].name + " is unavailable."); }
+        const subtotal = money(p.items.reduce((s, i) => s + byId[i.menuItemId].price * i.quantity, 0));
+        let discountAmount = p.discountType === "PERCENT" ? subtotal * Math.min(100, p.discountValue) / 100 : p.discountType === "FIXED" ? p.discountValue : 0;
+        discountAmount = money(Math.min(subtotal, discountAmount));
+        const taxRate = setting?.taxEnabled ? setting.taxRate : 0;
+        const taxAmount = money((subtotal - discountAmount) * taxRate / 100);
+        const serviceCharge = money((subtotal - discountAmount) * (setting?.serviceChargeRate || 0) / 100);
+        const total = money(subtotal - discountAmount + taxAmount + serviceCharge);
+        const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+        const countToday = await db.order.count({ where: { restaurantId: RID, number: { startsWith: `${setting?.orderPrefix || "RH"}-${stamp}-` } } });
+        const number = `${setting?.orderPrefix || "RH"}-${stamp}-${String(countToday + 1).padStart(4, "0")}`;
+        const order = await db.order.create({ data: {
+          restaurantId: RID, number, channel: p.channel, tableId: p.tableId || null, customerId: p.customerId || null,
+          status: "CONFIRMED", subtotal, discountType: p.discountType || null, discountValue: p.discountValue, discountAmount,
+          taxRate, taxAmount, serviceCharge, total, note: p.note || null, createdByName: user.name,
+          items: { create: p.items.map(i => ({ menuItemId: i.menuItemId, nameSnapshot: byId[i.menuItemId].name, priceSnapshot: byId[i.menuItemId].price, quantity: i.quantity, note: i.note || null, station: byId[i.menuItemId].station })) },
+        }});
+        await deductStock(order.id);
+        if (p.tableId) await db.diningTable.update({ where: { id: p.tableId }, data: { status: "OCCUPIED" } });
+        await notify("ORDER", "New order " + number, `${p.channel === "DINE_IN" ? "Dine-in" : "Takeaway"} order placed — Rs. ${Math.round(total).toLocaleString()}.`);
+        await log(user.name, "ORDER_CREATED", number);
+        return NextResponse.json({ ok: true, orderId: order.id, number });
+      }
+      case "advanceOrder": {
+        if (!need("orders") && !need("kitchen")) return err("Not allowed.", 403);
+        const o = await db.order.findUnique({ where: { id: payload.orderId }, include: { items: true } });
+        if (!o) return err("Order not found.", 404);
+        const flow: Record<string, string> = { CONFIRMED: "PREPARING", PREPARING: "READY", READY: "SERVED", SERVED: "COMPLETED" };
+        const next = flow[o.status];
+        if (!next) return err("Order cannot advance from " + o.status + ".");
+        if (next === "COMPLETED" && o.paymentStatus !== "PAID") return err("Order must be fully paid before completing. Balance: Rs. " + Math.round(o.total - o.paidAmount).toLocaleString());
+        const itemStatus = next === "PREPARING" ? "PREPARING" : next === "READY" ? "READY" : "SERVED";
+        await db.orderItem.updateMany({ where: { orderId: o.id, status: { not: "CANCELLED" } }, data: { status: itemStatus } });
+        await db.order.update({ where: { id: o.id }, data: { status: next, completedAt: next === "COMPLETED" ? new Date() : null } });
+        if (next === "READY") await notify("ORDER", "Order ready " + o.number, "Kitchen marked this order ready.");
+        if (next === "COMPLETED" && o.tableId) {
+          await db.diningTable.update({ where: { id: o.tableId }, data: { status: "CLEANING" } });
+          await notify("TABLE", "Table needs cleaning", "Order " + o.number + " completed.");
+        }
+        await log(user.name, "ORDER_" + next, o.number);
+        return NextResponse.json({ ok: true, status: next });
+      }
+      case "advanceItem": {
+        if (!need("kitchen")) return err("Your role cannot use Kitchen Display.", 403);
+        const it = await db.orderItem.findUnique({ where: { id: payload.itemId }, include: { order: true } });
+        if (!it) return err("Item not found.", 404);
+        const next = it.status === "QUEUED" ? "PREPARING" : it.status === "PREPARING" ? "READY" : null;
+        if (!next) return err("Item cannot advance from " + it.status + ".");
+        await db.orderItem.update({ where: { id: it.id }, data: { status: next } });
+        const siblings = await db.orderItem.findMany({ where: { orderId: it.orderId, status: { not: "CANCELLED" } } });
+        const allReady = siblings.every((s: any) => s.id === it.id ? next === "READY" : s.status === "READY" || s.status === "SERVED");
+        const anyPreparing = next === "PREPARING" || siblings.some((s: any) => s.status === "PREPARING" || s.status === "READY");
+        if (allReady && it.order.status !== "SERVED" && it.order.status !== "COMPLETED") {
+          await db.order.update({ where: { id: it.orderId }, data: { status: "READY" } });
+          await notify("ORDER", "Order ready " + it.order.number, "All kitchen items are ready.");
+        } else if (anyPreparing && it.order.status === "CONFIRMED") {
+          await db.order.update({ where: { id: it.orderId }, data: { status: "PREPARING" } });
+        }
+        return NextResponse.json({ ok: true });
+      }
+      case "cancelOrder": {
+        if (!need("orders")) return err("Not allowed.", 403);
+        const o = await db.order.findUnique({ where: { id: payload.orderId } });
+        if (!o) return err("Order not found.", 404);
+        if (["READY", "SERVED", "COMPLETED", "CANCELLED"].includes(o.status)) return err("This order cannot be cancelled now. Use a refund instead.");
+        if (o.status === "PREPARING" && !payload.reason) return err("A reason is required to cancel an order already in preparation.");
+        const restore = o.status === "CONFIRMED";
+        await db.order.update({ where: { id: o.id }, data: { status: "CANCELLED", cancelReason: payload.reason || null } });
+        await db.orderItem.updateMany({ where: { orderId: o.id }, data: { status: "CANCELLED" } });
+        if (restore) await deductStock(o.id, true);
+        if (o.tableId) {
+          const open = await db.order.count({ where: { tableId: o.tableId, status: { in: ["CONFIRMED", "PREPARING", "READY", "SERVED"] } } });
+          if (open === 0) await db.diningTable.update({ where: { id: o.tableId }, data: { status: "AVAILABLE" } });
+        }
+        await log(user.name, "ORDER_CANCELLED", o.number + (payload.reason ? " — " + payload.reason : ""));
+        return NextResponse.json({ ok: true });
+      }
+      case "recordPayment": {
+        if (!need("payments")) return err("Your role cannot record payments.", 403);
+        const p = z.object({ orderId: z.string(), method: z.enum(["CASH", "CARD", "BANK", "OTHER"]), amount: z.number().positive(), reference: z.string().optional(), isRefund: z.boolean().default(false), reason: z.string().optional() }).parse(payload);
+        const o = await db.order.findUnique({ where: { id: p.orderId } });
+        if (!o) return err("Order not found.", 404);
+        if (p.isRefund) {
+          if (!["OWNER", "MANAGER"].includes(user.role)) return err("Only Owner/Manager can record refunds.", 403);
+          if (!p.reason) return err("Refund reason is required.");
+          if (p.amount > o.paidAmount) return err("Refund cannot exceed paid amount.");
+        } else if (p.amount > money(o.total - o.paidAmount) + 0.01) return err("Amount exceeds balance Rs. " + Math.round(o.total - o.paidAmount).toLocaleString());
+        await db.payment.create({ data: { restaurantId: RID, orderId: p.orderId, method: p.method, amount: money(p.amount), reference: p.reference || null, isRefund: p.isRefund, reason: p.reason || null, createdByName: user.name } });
+        const updated = await syncPayment(p.orderId);
+        await notify("PAYMENT", (p.isRefund ? "Refund" : "Payment") + " — " + o.number, `Rs. ${Math.round(p.amount).toLocaleString()} via ${p.method}. Status: ${updated?.paymentStatus}.`);
+        await log(user.name, p.isRefund ? "REFUND" : "PAYMENT", `${o.number} Rs.${Math.round(p.amount)} ${p.method}`);
+        return NextResponse.json({ ok: true, paymentStatus: updated?.paymentStatus, paidAmount: updated?.paidAmount });
+      }
+      case "saveCategory": {
+        if (!need("menu")) return err("Not allowed.", 403);
+        const p = z.object({ id: z.string().optional(), name: z.string().min(1) }).parse(payload);
+        const c = p.id ? await db.category.update({ where: { id: p.id }, data: { name: p.name } })
+          : await db.category.create({ data: { restaurantId: RID, name: p.name, sortOrder: await db.category.count({ where: { restaurantId: RID } }) } });
+        return NextResponse.json({ ok: true, id: c.id });
+      }
+      case "deleteCategory": {
+        if (!need("menu")) return err("Not allowed.", 403);
+        await db.category.update({ where: { id: payload.id }, data: { isActive: false } });
+        return NextResponse.json({ ok: true });
+      }
+      case "saveMenuItem": {
+        if (!need("menu")) return err("Not allowed.", 403);
+        const p = z.object({ id: z.string().optional(), name: z.string().min(1), categoryId: z.string(), price: z.number().min(0), station: z.string(), dietaryTags: z.string().default(""), prepMinutes: z.number().int().min(1).default(10), description: z.string().optional(), isAvailable: z.boolean().default(true),
+          recipe: z.array(z.object({ inventoryItemId: z.string(), quantity: z.number().positive() })).default([]) }).parse(payload);
+        const data = { restaurantId: RID, name: p.name, categoryId: p.categoryId, price: p.price, station: p.station, dietaryTags: p.dietaryTags, prepMinutes: p.prepMinutes, description: p.description || null, isAvailable: p.isAvailable };
+        const item = p.id ? await db.menuItem.update({ where: { id: p.id }, data }) : await db.menuItem.create({ data });
+        await db.recipeIngredient.deleteMany({ where: { menuItemId: item.id } });
+        for (const r of p.recipe) await db.recipeIngredient.create({ data: { menuItemId: item.id, inventoryItemId: r.inventoryItemId, quantity: r.quantity } });
+        await log(user.name, "MENU_ITEM_SAVED", p.name);
+        return NextResponse.json({ ok: true, id: item.id });
+      }
+      case "toggleItemAvailability": {
+        if (!need("menu")) return err("Not allowed.", 403);
+        const m = await db.menuItem.findUnique({ where: { id: payload.id } });
+        if (!m) return err("Item not found.", 404);
+        await db.menuItem.update({ where: { id: m.id }, data: { isAvailable: !m.isAvailable } });
+        return NextResponse.json({ ok: true });
+      }
+      case "deleteMenuItem": {
+        if (!need("menu")) return err("Not allowed.", 403);
+        await db.menuItem.update({ where: { id: payload.id }, data: { isActive: false } });
+        return NextResponse.json({ ok: true });
+      }
+      case "saveTable": {
+        if (!need("tables")) return err("Not allowed.", 403);
+        const p = z.object({ id: z.string().optional(), name: z.string().min(1), seats: z.number().int().min(1), zone: z.string().default("Main Hall") }).parse(payload);
+        const t = p.id ? await db.diningTable.update({ where: { id: p.id }, data: { name: p.name, seats: p.seats, zone: p.zone } })
+          : await db.diningTable.create({ data: { restaurantId: RID, name: p.name, seats: p.seats, zone: p.zone, posX: 10 + Math.random() * 75, posY: 10 + Math.random() * 75 } });
+        return NextResponse.json({ ok: true, id: t.id });
+      }
+      case "setTableStatus": {
+        if (!need("tables")) return err("Not allowed.", 403);
+        const p = z.object({ id: z.string(), status: z.enum(["AVAILABLE", "OCCUPIED", "RESERVED", "CLEANING"]) }).parse(payload);
+        await db.diningTable.update({ where: { id: p.id }, data: { status: p.status } });
+        return NextResponse.json({ ok: true });
+      }
+      case "mergeTables": {
+        if (!need("tables")) return err("Not allowed.", 403);
+        await db.diningTable.update({ where: { id: payload.id }, data: { mergedWithId: payload.mergedWithId || null } });
+        return NextResponse.json({ ok: true });
+      }
+      case "saveCustomer": {
+        if (!need("customers")) return err("Not allowed.", 403);
+        const p = z.object({ id: z.string().optional(), name: z.string().min(1), phone: z.string().optional(), email: z.string().optional(), notes: z.string().optional() }).parse(payload);
+        const c = p.id ? await db.customer.update({ where: { id: p.id }, data: { name: p.name, phone: p.phone || null, email: p.email || null, notes: p.notes || null } })
+          : await db.customer.create({ data: { restaurantId: RID, name: p.name, phone: p.phone || null, email: p.email || null, notes: p.notes || null } });
+        return NextResponse.json({ ok: true, id: c.id });
+      }
+      case "deleteCustomer": {
+        if (!need("customers")) return err("Not allowed.", 403);
+        await db.customer.delete({ where: { id: payload.id } }).catch(() => null);
+        return NextResponse.json({ ok: true });
+      }
+      case "saveInventory": {
+        if (!need("inventory")) return err("Not allowed.", 403);
+        const p = z.object({ id: z.string().optional(), name: z.string().min(1), unit: z.string().min(1), stockQty: z.number().min(0), reorderLevel: z.number().min(0), costPerUnit: z.number().min(0) }).parse(payload);
+        const r = p.id ? await db.inventoryItem.update({ where: { id: p.id }, data: p }) : await db.inventoryItem.create({ data: { restaurantId: RID, name: p.name, unit: p.unit, stockQty: p.stockQty, reorderLevel: p.reorderLevel, costPerUnit: p.costPerUnit } });
+        return NextResponse.json({ ok: true, id: r.id });
+      }
+      case "adjustStock": {
+        if (!need("inventory")) return err("Not allowed.", 403);
+        const p = z.object({ id: z.string(), delta: z.number(), reason: z.string().optional() }).parse(payload);
+        const r = await db.inventoryItem.findUnique({ where: { id: p.id } });
+        if (!r) return err("Item not found.", 404);
+        const next = Math.max(0, money(r.stockQty + p.delta));
+        await db.inventoryItem.update({ where: { id: p.id }, data: { stockQty: next } });
+        await log(user.name, "STOCK_ADJUST", `${r.name} ${p.delta > 0 ? "+" : ""}${p.delta} ${r.unit}${p.reason ? " — " + p.reason : ""}`);
+        return NextResponse.json({ ok: true, stockQty: next });
+      }
+      case "deleteInventory": {
+        if (!need("inventory")) return err("Not allowed.", 403);
+        await db.inventoryItem.update({ where: { id: payload.id }, data: { isActive: false } });
+        return NextResponse.json({ ok: true });
+      }
+      case "saveStaff": {
+        if (!need("staff")) return err("Not allowed.", 403);
+        const p = z.object({ id: z.string().optional(), name: z.string().min(1), role: z.string(), phone: z.string().optional(), status: z.string().default("ACTIVE") }).parse(payload);
+        const s = p.id ? await db.staff.update({ where: { id: p.id }, data: { name: p.name, role: p.role, phone: p.phone || null, status: p.status } })
+          : await db.staff.create({ data: { restaurantId: RID, name: p.name, role: p.role, phone: p.phone || null, status: p.status } });
+        return NextResponse.json({ ok: true, id: s.id });
+      }
+      case "deleteStaff": {
+        if (!need("staff")) return err("Not allowed.", 403);
+        await db.staff.update({ where: { id: payload.id }, data: { status: "INACTIVE" } });
+        return NextResponse.json({ ok: true });
+      }
+      case "saveSettings": {
+        if (!need("settings")) return err("Not allowed.", 403);
+        const p = z.object({ restaurantName: z.string().min(1), currency: z.string().min(1), taxEnabled: z.boolean(), taxRate: z.number().min(0).max(100), serviceChargeRate: z.number().min(0).max(100), receiptFooter: z.string(), orderPrefix: z.string().min(1).max(6) }).parse(payload);
+        await db.setting.update({ where: { restaurantId: RID }, data: p });
+        await log(user.name, "SETTINGS", "Settings updated");
+        return NextResponse.json({ ok: true });
+      }
+      case "markNotificationsRead": {
+        await db.notification.updateMany({ where: { restaurantId: RID, isRead: false }, data: { isRead: true } });
+        return NextResponse.json({ ok: true });
+      }
+      default: return err("Unknown action: " + action);
+    }
+  } catch (e) {
+    if (e instanceof z.ZodError) return err("Validation failed: " + e.issues.map(i => i.message).join(", "));
+    console.error(e);
+    return err(e instanceof Error ? e.message : "Server error", 500);
+  }
+}

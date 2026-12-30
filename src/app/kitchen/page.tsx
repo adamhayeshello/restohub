@@ -1,0 +1,62 @@
+"use client";
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import Wrap from "@/components/wrap";
+import { useApp } from "@/lib/client";
+import { Page, card, Pill, Pills, Empty, btnPrimary } from "@/components/ui";
+import { useEffect, useState } from "react";
+import { motion } from "framer-motion";
+import { ChefHat, Clock } from "lucide-react";
+
+function Kitchen() {
+  const { data, act, toast, refresh } = useApp();
+  const [station, setStation] = useState("All");
+  const [, setTick] = useState(0);
+  useEffect(() => { const t = setInterval(() => { setTick(x => x + 1); refresh(); }, 30000); return () => clearInterval(t); }, [refresh]);
+  const tickets = (data?.orders || [])
+    .filter((o: any) => ["CONFIRMED", "PREPARING"].includes(o.status))
+    .filter((o: any) => station === "All" || o.items.some((it: any) => it.station === station && it.status !== "READY"))
+    .sort((a: any, b: any) => +new Date(a.createdAt) - +new Date(b.createdAt));
+  const elapsed = (o: any) => Math.max(0, Math.floor((Date.now() - +new Date(o.createdAt)) / 60000));
+  return (
+    <Page title="Kitchen Display" sub="Station queues · oldest first · auto-refreshes every 30 seconds">
+      <Pills options={["All", "Grill", "Pizza/Oven", "Beverage", "Dessert"]} value={station} onChange={setStation} />
+      {tickets.length === 0 ? <div className="mt-4"><Empty title="Kitchen is clear" body="New POS orders will appear here as tickets." /></div> : (
+        <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          {tickets.map((o: any, i: number) => {
+            const mins = elapsed(o);
+            const items = o.items.filter((it: any) => station === "All" || it.station === station);
+            return (
+              <motion.div key={o.id} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.05 }}
+                className={`${card} p-5 ${mins >= 20 ? "ring-2 ring-red-400" : ""}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-extrabold">{o.number}</p><Pill value={o.status} />
+                </div>
+                <p className="mt-1 flex items-center gap-2 text-sm opacity-70">
+                  <ChefHat size={15} /> {o.channel === "DINE_IN" ? `Table ${o.table?.name || "—"}` : "Takeaway"}
+                  <span className={`inline-flex items-center gap-1 font-bold ${mins >= 20 ? "text-red-600" : mins >= 12 ? "text-amber-600" : ""}`}><Clock size={14} /> {mins} min</span>
+                </p>
+                <div className="mt-3 space-y-2">
+                  {items.map((it: any) => (
+                    <div key={it.id} className="flex items-center justify-between gap-2 rounded-xl bg-amber-50 dark:bg-white/5 px-3 py-2.5">
+                      <div className="min-w-0"><p className="text-sm font-semibold">{it.quantity} × {it.nameSnapshot}</p>
+                        <p className="text-xs opacity-60">{it.station}{it.note ? " · " + it.note : ""}</p></div>
+                      {it.status === "READY" ? <Pill value="READY" /> : (
+                        <button className="shrink-0 rounded-xl bg-amber-600 px-3 py-2 text-xs font-bold text-white hover:bg-amber-700"
+                          onClick={async () => { try { await act("advanceItem", { itemId: it.id }); toast(it.nameSnapshot + (it.status === "QUEUED" ? " started" : " ready")); } catch {} }}>
+                          {it.status === "QUEUED" ? "Start" : "Ready ✓"}
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                {station === "All" && <button className={`${btnPrimary} mt-4 w-full`} onClick={async () => { try { await act("advanceOrder", { orderId: o.id }); toast("Order advanced"); } catch {} }}>
+                  {o.status === "CONFIRMED" ? "Start Whole Order" : "Mark Whole Order Ready"}</button>}
+              </motion.div>
+            );
+          })}
+        </div>
+      )}
+    </Page>
+  );
+}
+export default function KitchenPage() { return <Wrap><Kitchen /></Wrap>; }

@@ -1,0 +1,208 @@
+// RestoHub Phase 1 — local completion on SQLite.
+// Production: change provider to "postgresql" and set DATABASE_URL, then migrate.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Restaurant {
+  id        String   @id @default(cuid())
+  name      String
+  currency  String   @default("PKR")
+  createdAt DateTime @default(now())
+}
+
+model Branch {
+  id           String @id @default(cuid())
+  restaurantId String
+  name         String
+  isMain       Boolean @default(true)
+}
+
+model User {
+  id           String  @id @default(cuid())
+  restaurantId String
+  name         String
+  email        String  @unique
+  passwordHash String
+  role         String // OWNER | MANAGER | CASHIER | KITCHEN
+  isActive     Boolean @default(true)
+}
+
+model Staff {
+  id           String @id @default(cuid())
+  restaurantId String
+  branchId     String?
+  name         String
+  role         String
+  phone        String?
+  status       String @default("ACTIVE")
+}
+
+model Category {
+  id           String     @id @default(cuid())
+  restaurantId String
+  name         String
+  sortOrder    Int        @default(0)
+  isActive     Boolean    @default(true)
+  items        MenuItem[]
+}
+
+model MenuItem {
+  id           String             @id @default(cuid())
+  restaurantId String
+  categoryId   String
+  category     Category           @relation(fields: [categoryId], references: [id])
+  name         String
+  description  String?
+  price        Float
+  station      String             @default("Grill")
+  dietaryTags  String             @default("")
+  prepMinutes  Int                @default(10)
+  isAvailable  Boolean            @default(true)
+  isActive     Boolean            @default(true)
+  recipe       RecipeIngredient[]
+}
+
+model InventoryItem {
+  id           String             @id @default(cuid())
+  restaurantId String
+  branchId     String?
+  name         String
+  unit         String             @default("pcs")
+  stockQty     Float              @default(0)
+  reorderLevel Float              @default(0)
+  costPerUnit  Float              @default(0)
+  isActive     Boolean            @default(true)
+  recipe       RecipeIngredient[]
+}
+
+model RecipeIngredient {
+  id              String        @id @default(cuid())
+  menuItemId      String
+  menuItem        MenuItem      @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+  inventoryItemId String
+  inventoryItem   InventoryItem @relation(fields: [inventoryItemId], references: [id], onDelete: Cascade)
+  quantity        Float
+
+  @@unique([menuItemId, inventoryItemId])
+}
+
+model DiningTable {
+  id           String  @id @default(cuid())
+  restaurantId String
+  branchId     String?
+  name         String
+  seats        Int     @default(4)
+  zone         String  @default("Main Hall")
+  status       String  @default("AVAILABLE") // AVAILABLE|OCCUPIED|RESERVED|CLEANING
+  posX         Float   @default(0)
+  posY         Float   @default(0)
+  mergedWithId String?
+  orders       Order[]
+}
+
+model Customer {
+  id           String  @id @default(cuid())
+  restaurantId String
+  name         String
+  phone        String?
+  email        String?
+  notes        String?
+  orders       Order[]
+}
+
+model Order {
+  id             String      @id @default(cuid())
+  restaurantId   String
+  branchId       String?
+  number         String
+  channel        String      @default("DINE_IN") // DINE_IN|TAKEAWAY
+  tableId        String?
+  table          DiningTable? @relation(fields: [tableId], references: [id])
+  customerId     String?
+  customer       Customer?   @relation(fields: [customerId], references: [id])
+  status         String      @default("CONFIRMED") // CONFIRMED|PREPARING|READY|SERVED|COMPLETED|CANCELLED
+  paymentStatus  String      @default("UNPAID") // UNPAID|PARTIAL|PAID|REFUNDED
+  subtotal       Float
+  discountType   String?
+  discountValue  Float       @default(0)
+  discountAmount Float       @default(0)
+  taxRate        Float       @default(0)
+  taxAmount      Float       @default(0)
+  serviceCharge  Float       @default(0)
+  total          Float
+  paidAmount     Float       @default(0)
+  note           String?
+  createdByName  String?
+  cancelReason   String?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+  completedAt    DateTime?
+  items          OrderItem[]
+  payments       Payment[]
+
+  @@unique([restaurantId, number])
+}
+
+model OrderItem {
+  id            String  @id @default(cuid())
+  orderId       String
+  order         Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItemId    String?
+  nameSnapshot  String
+  priceSnapshot Float
+  quantity      Int
+  note          String?
+  station       String  @default("Grill")
+  status        String  @default("QUEUED") // QUEUED|PREPARING|READY|SERVED|CANCELLED
+}
+
+model Payment {
+  id           String   @id @default(cuid())
+  restaurantId String
+  orderId      String
+  order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  method       String // CASH|CARD|BANK|OTHER
+  amount       Float
+  reference    String?
+  isRefund     Boolean  @default(false)
+  reason       String?
+  createdByName String?
+  createdAt    DateTime @default(now())
+}
+
+model Notification {
+  id           String   @id @default(cuid())
+  restaurantId String
+  type         String
+  title        String
+  body         String
+  isRead       Boolean  @default(false)
+  createdAt    DateTime @default(now())
+}
+
+model Setting {
+  id                String  @id @default(cuid())
+  restaurantId      String  @unique
+  restaurantName    String  @default("RestoHub Demo Restaurant")
+  currency          String  @default("PKR")
+  taxEnabled        Boolean @default(false)
+  taxRate           Float   @default(5)
+  serviceChargeRate Float   @default(0)
+  receiptFooter     String  @default("Thank you for dining with us!")
+  orderPrefix       String  @default("RH")
+}
+
+model ActivityLog {
+  id           String   @id @default(cuid())
+  restaurantId String
+  actorName    String?
+  action       String
+  detail       String
+  createdAt    DateTime @default(now())
+}
