@@ -261,7 +261,7 @@ export default function OrderPage() {
                       const mins = Math.ceil((new Date(o.estimatedCompleteAt).getTime() - Date.now()) / 60000);
                       const readyMins = o.estimatedReadyAt ? Math.ceil((new Date(o.estimatedReadyAt).getTime() - Date.now()) / 60000) : null;
                       return <p className="mt-2 text-sm font-medium text-[#c9a86a]">{mins > 0
-                        ? `${readyMins !== null && readyMins > 0 ? `Ready in ~${readyMins} min · ` : ""}Completes in ~${mins} min (by ${new Date(o.estimatedCompleteAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})${o.paymentStatus === "PAID" ? " · Paid ✓ auto-completes" : " · Payment pending"}`
+                        ? `${readyMins !== null && readyMins > 0 ? `Ready in ~${readyMins} min${o.queueDelayMinutes > 0 && o.prepMinutes ? ` (${o.prepMinutes} min prep + ${o.queueDelayMinutes} min queue)` : ""} · ` : ""}Completes in ~${mins} min (by ${new Date(o.estimatedCompleteAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})${o.paymentStatus === "PAID" ? " · Paid ✓ auto-completes" : " · Payment pending"}`
                         : o.paymentStatus === "PAID" ? "Completing…" : "Time complete — awaiting payment. Please pay at the counter."}</p>;
                     })()}
                     <p className="mt-2 text-sm flex flex-wrap justify-between gap-2">

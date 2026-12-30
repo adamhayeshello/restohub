@@ -143,6 +143,11 @@ model Order {
   createdAt      DateTime    @default(now())
   updatedAt      DateTime    @updatedAt
   completedAt    DateTime?
+  estimatedReadyAt    DateTime?
+  estimatedCompleteAt DateTime?
+  estimatedMinutes    Int?
+  prepMinutes         Int?
+  queueDelayMinutes   Int       @default(0)
   items          OrderItem[]
   payments       Payment[]
 

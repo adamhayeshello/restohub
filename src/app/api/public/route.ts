@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db, RID, money, withBatch } from "@/lib/db";
 import { ensureSeed } from "@/lib/seed";
-import { estimateTimes, autoCompleteDue } from "@/lib/timing";
+import { estimateTimes, autoCompleteDue, queueDelayFor } from "@/lib/timing";
 import { nextOrderNumber } from "@/lib/order-number";
 
 
@@ -17,7 +17,7 @@ async function handleGet(req: NextRequest) {
     channel: o.channel, tableId: o.tableId || null, tableName: o.table?.name || null,
     note: o.channel === "DELIVERY" ? null : (o.note || null),
     editable: ["CONFIRMED", "PREPARING"].includes(o.status), itemsEditable: o.status === "CONFIRMED",
-    createdAt: o.createdAt, estimatedReadyAt: o.estimatedReadyAt || null, estimatedCompleteAt: o.estimatedCompleteAt || null, estimatedMinutes: o.estimatedMinutes || null,
+    createdAt: o.createdAt, estimatedReadyAt: o.estimatedReadyAt || null, estimatedCompleteAt: o.estimatedCompleteAt || null, estimatedMinutes: o.estimatedMinutes || null, prepMinutes: o.prepMinutes || null, queueDelayMinutes: o.queueDelayMinutes || 0,
     items: o.items.filter((i: any) => i.status !== "CANCELLED").map((i: any) => ({ menuItemId: i.menuItemId, name: i.nameSnapshot, quantity: i.quantity, price: i.priceSnapshot, status: i.status })) });
   // ALL active orders (pinned Recent orders on /order) — safe fields only, newest first, no cap.
   const activeOrders = async () => {
@@ -135,7 +135,7 @@ async function handleEditOrder(body: any) {
     const serviceCharge = money((subtotal - discountAmount) * (setting?.serviceChargeRate || 0) / 100);
     const total = money(subtotal - discountAmount + taxAmount + serviceCharge);
     totals = { subtotal, discountAmount, taxRate, taxAmount, serviceCharge, total };
-    est = estimateTimes(d.items!.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })));
+    est = estimateTimes(d.items!.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })), new Date(), await queueDelayFor(d.items!.map(i => byId[i.menuItemId].station), o.id));
   }
   const total = totals.total ?? o.total;
   const paid = money((o.payments || []).reduce((sum: number, pay: any) => sum + (pay.isRefund ? -pay.amount : pay.amount), 0));
@@ -158,7 +158,7 @@ async function handleEditOrder(body: any) {
     balanceDue: Math.max(0, money(fresh.total - (fresh.paidAmount || 0))),
     overpaidAmount: Math.max(0, money((fresh.paidAmount || 0) - fresh.total)),
     tableId: fresh.tableId, tableName: fresh.table?.name || null, note: fresh.channel === "DELIVERY" ? null : fresh.note,
-    estimatedReadyAt: fresh.estimatedReadyAt, estimatedCompleteAt: fresh.estimatedCompleteAt,
+    estimatedReadyAt: fresh.estimatedReadyAt, estimatedCompleteAt: fresh.estimatedCompleteAt, prepMinutes: fresh.prepMinutes || null, queueDelayMinutes: fresh.queueDelayMinutes || 0,
     items: fresh.items.filter((i: any) => i.status !== "CANCELLED").map((i: any) => ({ menuItemId: i.menuItemId, name: i.nameSnapshot, quantity: i.quantity, price: i.priceSnapshot, status: i.status })),
   } });
 }
@@ -214,7 +214,7 @@ async function handlePost(body: any) {
   const total = money(subtotal + taxAmount + serviceCharge);
   const number = await nextOrderNumber(setting?.orderPrefix);
   const noteParts = [d.channel === "DELIVERY" ? "Delivery: " + d.address : null, d.note || null].filter(Boolean).join(" | ");
-  const est = estimateTimes(d.items.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })));
+  const est = estimateTimes(d.items.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })), new Date(), await queueDelayFor(d.items.map(i => byId[i.menuItemId].station)));
   const order = await db.order.create({ data: {
     ...est,
     restaurantId: RID, number, channel: d.channel === "DELIVERY" ? "DELIVERY" : d.channel,

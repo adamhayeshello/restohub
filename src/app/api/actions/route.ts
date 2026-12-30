@@ -5,7 +5,7 @@ import { ensureSeed } from "@/lib/seed";
 import { currentUser, hasModule, hasAction } from "@/lib/auth";
 import bcrypt from "bcryptjs";
 import { sanitizePermissions } from "@/lib/permissions";
-import { estimateTimes, autoCompleteDue } from "@/lib/timing";
+import { estimateTimes, autoCompleteDue, queueDelayFor } from "@/lib/timing";
 import { nextOrderNumber } from "@/lib/order-number";
 
 const err = (m: string, s = 400) => NextResponse.json({ error: m }, { status: s });
@@ -76,7 +76,7 @@ async function handlePost(body: any) {
         const serviceCharge = p.serviceChargeEnabled ? money((subtotal - discountAmount) * (setting?.serviceChargeRate || 0) / 100) : 0;
         const total = money(subtotal - discountAmount + taxAmount + serviceCharge);
         const number = await nextOrderNumber(setting?.orderPrefix);
-        const est = estimateTimes(p.items.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })));
+        const est = estimateTimes(p.items.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })), new Date(), await queueDelayFor(p.items.map(i => byId[i.menuItemId].station)));
         const order = await db.order.create({ data: {
           ...est,
           restaurantId: RID, number, channel: p.channel, tableId: p.tableId || null, customerId: p.customerId || null,
@@ -88,7 +88,7 @@ async function handlePost(body: any) {
         if (p.tableId) await db.diningTable.update({ where: { id: p.tableId }, data: { status: "OCCUPIED" } });
         await notify("ORDER", "New order " + number, `${p.channel === "DINE_IN" ? "Dine-in" : "Takeaway"} order placed — Rs. ${Math.round(total).toLocaleString()}.`);
         await log(user.name, "ORDER_CREATED", number);
-        return NextResponse.json({ ok: true, orderId: order.id, number });
+        return NextResponse.json({ ok: true, orderId: order.id, number, ...est });
       }
       case "advanceOrder": {
         if (!need("orders") && !need("kitchen")) return err("Not allowed.", 403);
@@ -106,7 +106,7 @@ async function handlePost(body: any) {
         if (next === "COMPLETED") {
           if (o.tableId) {
             const open = await db.order.count({ where: { tableId: o.tableId, status: { in: ["CONFIRMED", "PREPARING", "READY", "SERVED"] } } });
-            if (open === 0) await db.diningTable.update({ where: { id: o.tableId }, data: { status: "CLEANING" } });
+            if (open === 0) await db.diningTable.update({ where: { id: o.tableId }, data: { status: "AVAILABLE" } }); // completion frees the table
           }
           const balance = money(o.total - o.paidAmount);
           await notify("ORDER", "Order completed " + o.number, balance > 0 ? `Completed from kitchen. Payment balance due: Rs. ${Math.round(balance).toLocaleString()}.` : "Order completed and fully paid.");
