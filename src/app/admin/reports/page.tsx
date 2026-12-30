@@ -49,8 +49,9 @@ function Reports() {
   return (
     <Page title="Reports" sub="Daily, weekly and monthly sales from real order data"
       actions={<Pills options={["Daily", "Weekly", "Monthly"]} value={range} onChange={setRange} />}>
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[["Total Sales", sales, moneySymbol()], ["Collected", collected, moneySymbol()], ["Orders", orderCount, ""], ["Avg Order Value", aggEarly ? aggEarly.avgOrderValue : (orders.length ? Math.round(sales / orders.length) : 0), moneySymbol()]].map(([k, v, p]: any) => (
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        {[["Total Sales", sales, moneySymbol()], ["Collected", collected, moneySymbol()], ["Orders", orderCount, ""], ["Avg Order Value", aggEarly ? aggEarly.avgOrderValue : (orders.length ? Math.round(sales / orders.length) : 0), moneySymbol()],
+          ["Expenses (approved)", aggEarly?.expenses ?? 0, moneySymbol()], ["Net Profit (Sales − Expenses)", aggEarly?.netProfit ?? sales, moneySymbol()]].map(([k, v, p]: any) => (
           <div key={k} className={`${card} p-5`}><p className="text-xs font-bold uppercase tracking-wide opacity-60">{k}</p>
             <p className="mt-2 text-3xl font-extrabold"><CountUp to={v} prefix={p} /></p></div>
         ))}
@@ -80,12 +81,30 @@ function Reports() {
           )}
         </div>
       </div>
+      <div className="mt-4 grid gap-4 xl:grid-cols-2">
+        <div className={`${card} p-5`}>
+          <h2 className="mb-3 font-bold">Expenses by Category</h2>
+          {(aggEarly?.expenseByCategory || []).length === 0 ? <p className="text-sm opacity-60">No approved expenses in this range.</p> :
+            (aggEarly.expenseByCategory).map((e: any) => (
+              <div key={e.name} className="flex justify-between py-1.5 text-sm border-b border-amber-900/5 dark:border-white/5">
+                <span>{e.name}</span><b>{fmtPKR(e.value)}</b></div>
+            ))}
+          <div className="mt-2 flex justify-between text-sm font-bold"><span>Total expenses</span><span>{fmtPKR(aggEarly?.expenses ?? 0)}</span></div>
+          <div className="flex justify-between text-sm font-bold"><span>Net profit</span>
+            <span className={(aggEarly?.netProfit ?? 0) >= 0 ? "text-emerald-600" : "text-red-600"}>{fmtPKR(aggEarly?.netProfit ?? 0)}</span></div>
+        </div>
+        <div className={`${card} p-5`}>
+          <h2 className="mb-3 font-bold">Waste Cost</h2>
+          <p className="text-3xl font-extrabold">{fmtPKR(aggEarly?.wasteCost ?? 0)}</p>
+          <p className="mt-1 text-sm opacity-60">Value of stock logged as waste (expiry / spoilage / other) in this range. Log waste from the Inventory page.</p>
+        </div>
+      </div>
       <div className={`${card} mt-4 p-5`}>
         <h2 className="mb-3 font-bold">Top Items</h2>
         {topItems.length === 0 ? <p className="text-sm opacity-60">No sales in this range.</p> : (
-          <div className="overflow-x-auto"><table className="w-full min-w-[480px] text-sm">
-            <thead><tr className="border-b border-amber-900/10 dark:border-white/10 text-left text-xs uppercase tracking-wide opacity-60"><th className="py-2">#</th><th>Item</th><th>Qty Sold</th><th>Revenue</th></tr></thead>
-            <tbody>{topItems.map((t, i) => <tr key={t.name} className="border-b border-amber-900/5 dark:border-white/5"><td className="py-2.5 font-bold text-amber-600">{i + 1}</td><td className="font-semibold">{t.name}</td><td>{t.qty}</td><td><b>{fmtPKR(t.revenue)}</b></td></tr>)}</tbody>
+          <div className="overflow-x-auto"><table className="w-full min-w-[640px] text-sm">
+            <thead><tr className="border-b border-amber-900/10 dark:border-white/10 text-left text-xs uppercase tracking-wide opacity-60"><th className="py-2">#</th><th>Item</th><th>Qty Sold</th><th>Revenue</th><th>Recipe Cost</th><th>Profit</th><th>Margin</th></tr></thead>
+            <tbody>{topItems.map((t, i) => <tr key={t.name} className="border-b border-amber-900/5 dark:border-white/5"><td className="py-2.5 font-bold text-amber-600">{i + 1}</td><td className="font-semibold">{t.name}</td><td>{t.qty}</td><td><b>{fmtPKR(t.revenue)}</b></td><td>{fmtPKR(t.cost || 0)}</td><td><b className={(t.profit ?? t.revenue) >= 0 ? "text-emerald-600" : "text-red-600"}>{fmtPKR(t.profit ?? t.revenue)}</b></td><td>{t.marginPct ?? 100}%</td></tr>)}</tbody>
           </table></div>
         )}
       </div>

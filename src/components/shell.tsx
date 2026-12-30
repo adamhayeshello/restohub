@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, ReactNode } from "react";
-import { LayoutDashboard, MonitorSmartphone, ReceiptText, ChefHat, BookOpen, Users, Boxes, UserCog, CreditCard, BarChart3, Bell, Settings, Menu, X, Search, Moon, Sun, LogOut, UtensilsCrossed } from "lucide-react";
+import { LayoutDashboard, MonitorSmartphone, ReceiptText, ChefHat, BookOpen, Users, Boxes, UserCog, CreditCard, Banknote, Receipt, Truck, BarChart3, Bell, Settings, Menu, X, Search, Moon, Sun, LogOut, UtensilsCrossed } from "lucide-react";
 import { useApp, clearAppCache } from "@/lib/client";
 import { Loading } from "./ui";
 
@@ -16,6 +16,9 @@ export const NAV = [
   { key: "inventory", label: "Inventory", href: "/admin/inventory", icon: Boxes },
   { key: "staff", label: "Staff", href: "/admin/staff", icon: UserCog },
   { key: "payments", label: "Payments", href: "/admin/payments", icon: CreditCard },
+  { key: "cash", label: "Cash Register", href: "/admin/cash", icon: Banknote },
+  { key: "expenses", label: "Expenses", href: "/admin/expenses", icon: Receipt },
+  { key: "purchases", label: "Purchases", href: "/admin/purchases", icon: Truck },
   { key: "reports", label: "Reports", href: "/admin/reports", icon: BarChart3 },
   { key: "notifications", label: "Notifications", href: "/admin/notifications", icon: Bell },
   { key: "settings", label: "Settings", href: "/admin/settings", icon: Settings },

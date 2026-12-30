@@ -176,6 +176,7 @@ model Payment {
   amount       Float
   reference    String?
   isRefund     Boolean  @default(false)
+  shiftId      String? // cash shift this payment belongs to
   reason       String?
   createdByName String?
   createdAt    DateTime @default(now())
@@ -210,4 +211,90 @@ model ActivityLog {
   action       String
   detail       String
   createdAt    DateTime @default(now())
+}
+
+// ---- Batch 2: cash / expenses / purchases / waste ----
+model CashShift {
+  id           String    @id @default(cuid())
+  restaurantId String
+  status       String    @default("OPEN") // OPEN|CLOSED
+  openingCash  Float
+  cashSales    Float?
+  cashIn       Float?
+  cashOut      Float?
+  cashExpenses Float?
+  expectedCash Float?
+  countedCash  Float?
+  difference   Float?
+  openedByName String?
+  closedByName String?
+  openedAt     DateTime?
+  closedAt     DateTime?
+  createdAt    DateTime  @default(now())
+}
+
+model CashEntry {
+  id           String   @id @default(cuid())
+  restaurantId String
+  shiftId      String
+  type         String // IN|OUT
+  amount       Float
+  reason       String
+  createdByName String?
+  createdAt    DateTime @default(now())
+}
+
+model Expense {
+  id            String   @id @default(cuid())
+  restaurantId  String
+  category      String // Rent|Utilities|Salaries|Supplies|Transport|Maintenance|Marketing|Other
+  description   String
+  amount        Float
+  date          String // YYYY-MM-DD
+  method        String // CASH|CARD|BANK|OTHER
+  status        String   @default("PENDING") // PENDING|APPROVED|REJECTED
+  shiftId       String?
+  createdByName String?
+  approvedByName String?
+  createdAt     DateTime @default(now())
+}
+
+model Supplier {
+  id           String   @id @default(cuid())
+  restaurantId String
+  name         String
+  phone        String?
+  email        String?
+  address      String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+}
+
+model Purchase {
+  id           String   @id @default(cuid())
+  restaurantId String
+  supplierId   String
+  supplierName String
+  date         String // YYYY-MM-DD
+  items        Json // [{inventoryItemId,name,unit,quantity,unitCost,lineTotal}]
+  total        Float
+  status       String   @default("PENDING") // PENDING|RECEIVED
+  receivedAt   DateTime?
+  createdByName String?
+  createdAt    DateTime @default(now())
+}
+
+model WasteLog {
+  id              String   @id @default(cuid())
+  restaurantId    String
+  inventoryItemId String
+  itemName        String
+  unit            String
+  quantity        Float
+  reason          String // EXPIRY|SPOILAGE|OTHER
+  date            String // YYYY-MM-DD
+  unitCost        Float
+  cost            Float
+  createdByName   String?
+  createdAt       DateTime @default(now())
 }

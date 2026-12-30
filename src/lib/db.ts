@@ -13,7 +13,7 @@ const BLOB_PATH = "restohub/db.json";
 const useBlob = () => !!process.env.BLOB_READ_WRITE_TOKEN;
 type Row = Record<string, any>;
 type Store = Record<string, Row[]>;
-const TABLES = ["meta","role","restaurant","branch","user","staff","category","menuItem","inventoryItem","recipeIngredient","diningTable","customer","order","orderItem","payment","notification","setting","activityLog","heldOrder","notificationRead","rateLimit"];
+const TABLES = ["meta","role","restaurant","branch","user","staff","category","menuItem","inventoryItem","recipeIngredient","diningTable","customer","order","orderItem","payment","notification","setting","activityLog","heldOrder","notificationRead","rateLimit","cashShift","cashEntry","expense","supplier","purchase","wasteLog"];
 const RELATIONS: Record<string, Record<string, { table: string; fk: string; many?: boolean }>> = {
   category: { items: { table: "menuItem", fk: "categoryId", many: true } },
   menuItem: { category: { table: "category", fk: "categoryId" }, recipe: { table: "recipeIngredient", fk: "menuItemId", many: true } },
@@ -213,7 +213,9 @@ function model(table: string) {
         payment: { isRefund: false }, notification: { isRead: false },
         setting: { restaurantName: "RestoHub", currency: "PKR", taxEnabled: false, taxRate: 5, serviceChargeRate: 0, receiptFooter: "Thank you for dining with us!", orderPrefix: "RH" },
       };
-      const row: Row = { id: data.id || id(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...(defaults[table] || {}), ...rest };
+      // `items: {create:[...]}` is the order nested-create; a plain array
+      // (e.g. purchase lines) is a real column and must be kept.
+      const row: Row = { id: data.id || id(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...(defaults[table] || {}), ...rest, ...(items && !items.create ? { items } : {}) };
       if (row.createdAt instanceof Date) row.createdAt = row.createdAt.toISOString();
       if (row.completedAt instanceof Date) row.completedAt = row.completedAt.toISOString();
       s[table].push(row);

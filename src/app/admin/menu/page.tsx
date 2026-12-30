@@ -91,6 +91,12 @@ function Menu() {
               </div>
               {m.dietaryTags && <p className="mt-2 flex flex-wrap gap-1">{m.dietaryTags.split(",").map((t: string) => <span key={t} className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">{t.trim()}</span>)}</p>}
               <p className="mt-2 text-xs opacity-60">{m.recipe?.length ? "Recipe: " + m.recipe.map((r: any) => `${r.quantity} ${r.inventoryItem.unit} ${r.inventoryItem.name}`).join(", ") : "No recipe link"}</p>
+              {(() => { const cost = (m.recipe || []).reduce((sum: number, r: any) => sum + r.quantity * (r.inventoryItem?.costPerUnit || 0), 0);
+                const margin = m.price - cost; const pct = m.price > 0 ? Math.round(margin / m.price * 100) : 0;
+                return m.recipe?.length ? (
+                  <p className="mt-2 rounded-xl bg-amber-50 dark:bg-white/5 px-3 py-2 text-xs">
+                    Recipe cost <b>{fmtPKR(cost)}</b> · Margin <b className={margin >= 0 ? "text-emerald-600" : "text-red-600"}>{fmtPKR(margin)} ({pct}%)</b>
+                  </p>) : null; })()}
               <div className="mt-3 flex items-center justify-between">
                 <button onClick={async () => { try { await act("toggleItemAvailability", { id: m.id }); toast(m.name + (m.isAvailable ? " marked unavailable" : " now available")); } catch {} }}
                   className={`rounded-full px-3 py-1 text-xs font-bold ${m.isAvailable ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{m.isAvailable ? "Available" : "Unavailable"}</button>

@@ -58,6 +58,28 @@ async function deductStock(orderId: string, restore = false) {
   }
 }
 
+// ---- Batch 2 helpers: cash shifts / expenses ----
+async function openShift() {
+  const shifts = await db.cashShift.findMany({ where: { restaurantId: RID, status: "OPEN" }, orderBy: { createdAt: "desc" } });
+  return shifts[0] || null;
+}
+// Expected cash = opening + cash payments (net of cash refunds) + cash in
+// - cash out - approved cash expenses linked to this shift.
+async function shiftTotals(shift: any) {
+  const [payments, entries, expenses] = await Promise.all([
+    db.payment.findMany({ where: { restaurantId: RID, shiftId: shift.id, method: "CASH" } }),
+    db.cashEntry.findMany({ where: { restaurantId: RID, shiftId: shift.id } }),
+    db.expense.findMany({ where: { restaurantId: RID, shiftId: shift.id, status: "APPROVED", method: "CASH" } }),
+  ]);
+  const cashSales = money(payments.reduce((s: number, p: any) => s + (p.isRefund ? -p.amount : p.amount), 0));
+  const cashIn = money(entries.filter((e: any) => e.type === "IN").reduce((s: number, e: any) => s + e.amount, 0));
+  const cashOut = money(entries.filter((e: any) => e.type === "OUT").reduce((s: number, e: any) => s + e.amount, 0));
+  const cashExpenses = money(expenses.reduce((s: number, e: any) => s + e.amount, 0));
+  const expectedCash = money(shift.openingCash + cashSales + cashIn - cashOut - cashExpenses);
+  return { cashSales, cashIn, cashOut, cashExpenses, expectedCash };
+}
+const EXPENSE_CATEGORIES = ["Rent", "Utilities", "Salaries", "Supplies", "Transport", "Maintenance", "Marketing", "Other"] as const;
+
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   try { return await withBatch(() => handlePost(body)); }
@@ -186,7 +208,9 @@ async function handlePost(body: any) {
           if (!p.reason) return err("Refund reason is required.");
           if (p.amount > o.paidAmount) return err("Refund cannot exceed paid amount.");
         } else if (p.amount > money(o.total - o.paidAmount) + 0.01) return err("Amount exceeds balance " + (await sym()) + Math.round(o.total - o.paidAmount).toLocaleString());
-        await db.payment.create({ data: { restaurantId: RID, orderId: p.orderId, method: p.method, amount: money(p.amount), reference: p.reference || null, isRefund: p.isRefund, reason: p.reason || null, createdByName: user.name } });
+        // Cash payments/refunds belong to the currently open shift (if any).
+        const shift = p.method === "CASH" ? await openShift() : null;
+        await db.payment.create({ data: { restaurantId: RID, orderId: p.orderId, method: p.method, amount: money(p.amount), reference: p.reference || null, isRefund: p.isRefund, reason: p.reason || null, createdByName: user.name, shiftId: shift?.id || null } });
         const updated = await syncPayment(p.orderId);
         await notify("PAYMENT", (p.isRefund ? "Refund" : "Payment") + " — " + o.number, `${await sym()}${Math.round(p.amount).toLocaleString()} via ${p.method}. Status: ${updated?.paymentStatus}.`);
         await log(user.name, p.isRefund ? "REFUND" : "PAYMENT", `${o.number} ${await sym()}${Math.round(p.amount)} ${p.method}${p.isRefund && p.reason ? " — reason: " + p.reason : ""}`);
@@ -456,6 +480,212 @@ async function handlePost(body: any) {
         }
         await notify("TABLE", "Order transferred " + o.number, "Moved to table " + t.name + ".");
         await log(user.name, "ORDER_TRANSFERRED", o.number + " -> " + t.name);
+        return NextResponse.json({ ok: true });
+      }
+      // ---------- Batch 2: Cash Register & Shifts ----------
+      case "openShift": {
+        if (!need("cash")) return err("Your role cannot use the Cash Register.", 403);
+        const p = z.object({ openingCash: z.number().min(0), note: z.string().optional() }).parse(payload);
+        const existing = await openShift();
+        if (existing) return err("A shift is already open (opened by " + existing.openedByName + "). Close it first.", 409);
+        const shift = await db.cashShift.create({ data: { restaurantId: RID, status: "OPEN", openingCash: money(p.openingCash), note: p.note || null, openedById: user.id, openedByName: user.name, openedAt: new Date().toISOString() } });
+        await notify("CASH", "Shift opened", `${user.name} opened a shift with ${await sym()}${Math.round(p.openingCash).toLocaleString()} opening cash.`);
+        await log(user.name, "SHIFT_OPENED", `Opening ${await sym()}${Math.round(p.openingCash)}`);
+        return NextResponse.json({ ok: true, id: shift.id });
+      }
+      case "cashEntry": {
+        if (!need("cash")) return err("Your role cannot use the Cash Register.", 403);
+        const p = z.object({ type: z.enum(["IN", "OUT"]), amount: z.number().positive(), reason: z.string().min(1) }).parse(payload);
+        const shift = await openShift();
+        if (!shift) return err("No shift is open. Open a shift first.", 409);
+        const entry = await db.cashEntry.create({ data: { restaurantId: RID, shiftId: shift.id, type: p.type, amount: money(p.amount), reason: p.reason.trim(), createdById: user.id, createdByName: user.name } });
+        await log(user.name, p.type === "IN" ? "CASH_IN" : "CASH_OUT", `${await sym()}${Math.round(p.amount)} — ${p.reason.trim()}`);
+        return NextResponse.json({ ok: true, id: entry.id });
+      }
+      case "closeShift": {
+        if (!need("cash")) return err("Your role cannot use the Cash Register.", 403);
+        const p = z.object({ countedCash: z.number().min(0), note: z.string().optional() }).parse(payload);
+        const shift = await openShift();
+        if (!shift) return err("No shift is open.", 409);
+        const totals = await shiftTotals(shift);
+        const countedCash = money(p.countedCash);
+        const difference = money(countedCash - totals.expectedCash);
+        await db.cashShift.update({ where: { id: shift.id }, data: {
+          status: "CLOSED", ...totals, countedCash, difference,
+          closeNote: p.note || null, closedById: user.id, closedByName: user.name, closedAt: new Date().toISOString(),
+        }});
+        await notify("CASH", "Shift closed", `Expected ${await sym()}${Math.round(totals.expectedCash).toLocaleString()}, counted ${await sym()}${Math.round(countedCash).toLocaleString()}, difference ${await sym()}${Math.round(difference).toLocaleString()}.`);
+        await log(user.name, "SHIFT_CLOSED", `Expected ${await sym()}${Math.round(totals.expectedCash)}, counted ${await sym()}${Math.round(countedCash)}, diff ${await sym()}${Math.round(difference)}`);
+        return NextResponse.json({ ok: true, ...totals, countedCash, difference });
+      }
+      // ---------- Batch 2: Expenses ----------
+      case "saveExpense": {
+        if (!need("expenses")) return err("Your role cannot manage expenses.", 403);
+        const p = z.object({ id: z.string().optional(), category: z.enum(EXPENSE_CATEGORIES), description: z.string().min(1),
+          amount: z.number().positive(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), method: z.enum(["CASH", "CARD", "BANK", "OTHER"]), note: z.string().optional() }).parse(payload);
+        const isApprover = user.isSuperAdmin || user.roleKey === "ADMIN";
+        const existing = p.id ? await db.expense.findUnique({ where: { id: p.id } }) : null;
+        if (p.id && !existing) return err("Expense not found.", 404);
+        if (existing && !isApprover && !(existing.createdById === user.id && existing.status === "PENDING"))
+          return err("You can only edit your own pending expenses.", 403);
+        if (existing?.shiftId && existing.status === "APPROVED") {
+          const linked = await db.cashShift.findUnique({ where: { id: existing.shiftId } });
+          if (linked?.status === "CLOSED") return err("This cash expense belongs to a closed shift and cannot be changed.", 409);
+        }
+        const shift = p.method === "CASH" ? await openShift() : null;
+        const data = { restaurantId: RID, category: p.category, description: p.description.trim(), amount: money(p.amount),
+          date: p.date, method: p.method, note: p.note || null, shiftId: shift?.id || null };
+        if (existing) {
+          // Editing an approved expense by a non-approver is blocked above;
+          // approver edits keep status. Non-approver edit stays pending.
+          await db.expense.update({ where: { id: existing.id }, data });
+          await log(user.name, "EXPENSE_UPDATED", `${p.category} ${await sym()}${Math.round(p.amount)} — ${p.description.trim()}`);
+          return NextResponse.json({ ok: true, id: existing.id, status: existing.status });
+        }
+        const status = isApprover ? "APPROVED" : "PENDING";
+        const exp = await db.expense.create({ data: { ...data, status, createdById: user.id, createdByName: user.name,
+          approvedByName: isApprover ? user.name : null, approvedAt: isApprover ? new Date().toISOString() : null } });
+        if (status === "PENDING") await notify("EXPENSE", "Expense approval needed", `${user.name}: ${p.category} ${await sym()}${Math.round(p.amount).toLocaleString()} — ${p.description.trim()}`);
+        await log(user.name, "EXPENSE_CREATED", `${p.category} ${await sym()}${Math.round(p.amount)} (${status}) — ${p.description.trim()}`);
+        return NextResponse.json({ ok: true, id: exp.id, status });
+      }
+      case "setExpenseStatus": {
+        if (!need("expenses")) return err("Your role cannot manage expenses.", 403);
+        if (!user.isSuperAdmin && user.roleKey !== "ADMIN") return err("Only Admin or Super Admin can approve or reject expenses.", 403);
+        const p = z.object({ id: z.string(), status: z.enum(["APPROVED", "REJECTED"]) }).parse(payload);
+        const exp = await db.expense.findUnique({ where: { id: p.id } });
+        if (!exp) return err("Expense not found.", 404);
+        if (exp.status === p.status) return NextResponse.json({ ok: true, status: exp.status });
+        const data: any = { status: p.status, approvedByName: p.status === "APPROVED" ? user.name : null,
+          approvedAt: p.status === "APPROVED" ? new Date().toISOString() : null, reviewedByName: user.name };
+        // Approving a cash expense whose shift already closed: keep it in
+        // reports (by date) but out of that closed shift's totals.
+        if (exp.shiftId) {
+          const linked = await db.cashShift.findUnique({ where: { id: exp.shiftId } });
+          if (linked?.status === "CLOSED" && exp.status !== "APPROVED") data.shiftId = null;
+          else if (linked?.status === "CLOSED" && exp.status === "APPROVED") return err("This cash expense belongs to a closed shift and cannot be changed.", 409);
+        }
+        await db.expense.update({ where: { id: exp.id }, data });
+        await notify("EXPENSE", "Expense " + p.status.toLowerCase(), `${exp.category} ${await sym()}${Math.round(exp.amount).toLocaleString()} — ${exp.description} (${p.status.toLowerCase()} by ${user.name})`);
+        await log(user.name, "EXPENSE_" + p.status, `${exp.category} ${await sym()}${Math.round(exp.amount)} — ${exp.description}`);
+        return NextResponse.json({ ok: true, status: p.status });
+      }
+      case "deleteExpense": {
+        if (!need("expenses")) return err("Your role cannot manage expenses.", 403);
+        const exp = await db.expense.findUnique({ where: { id: payload.id } });
+        if (!exp) return err("Expense not found.", 404);
+        const isApprover = user.isSuperAdmin || user.roleKey === "ADMIN";
+        if (!isApprover && !(exp.createdById === user.id && exp.status === "PENDING"))
+          return err("You can only delete your own pending expenses.", 403);
+        if (exp.shiftId && exp.status === "APPROVED") {
+          const linked = await db.cashShift.findUnique({ where: { id: exp.shiftId } });
+          if (linked?.status === "CLOSED") return err("This cash expense belongs to a closed shift and cannot be deleted.", 409);
+        }
+        await db.expense.delete({ where: { id: exp.id } });
+        await log(user.name, "EXPENSE_DELETED", `${exp.category} ${await sym()}${Math.round(exp.amount)} — ${exp.description}`);
+        return NextResponse.json({ ok: true });
+      }
+      // ---------- Batch 2: Suppliers & Purchases ----------
+      case "saveSupplier": {
+        if (!need("purchases")) return err("Your role cannot manage purchases.", 403);
+        const p = z.object({ id: z.string().optional(), name: z.string().min(1), phone: z.string().optional(),
+          email: z.string().optional(), address: z.string().optional() }).parse(payload);
+        const data = { name: p.name.trim(), phone: p.phone || null, email: p.email || null, address: p.address || null };
+        const s = p.id ? await db.supplier.update({ where: { id: p.id }, data })
+          : await db.supplier.create({ data: { restaurantId: RID, ...data, isActive: true } });
+        await log(user.name, "SUPPLIER_SAVED", p.name.trim());
+        return NextResponse.json({ ok: true, id: s.id });
+      }
+      case "deleteSupplier": {
+        if (!need("purchases")) return err("Your role cannot manage purchases.", 403);
+        const s = await db.supplier.findUnique({ where: { id: payload.id } });
+        if (!s) return err("Supplier not found.", 404);
+        await db.supplier.update({ where: { id: s.id }, data: { isActive: false } });
+        await log(user.name, "SUPPLIER_DELETED", s.name);
+        return NextResponse.json({ ok: true });
+      }
+      case "savePurchase": {
+        if (!need("purchases")) return err("Your role cannot manage purchases.", 403);
+        const p = z.object({ id: z.string().optional(), supplierId: z.string().min(1),
+          date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), note: z.string().optional(),
+          items: z.array(z.object({ inventoryItemId: z.string().min(1), quantity: z.number().positive(), unitCost: z.number().min(0) })).min(1) }).parse(payload);
+        const supplier = await db.supplier.findUnique({ where: { id: p.supplierId } });
+        if (!supplier || supplier.isActive === false) return err("Select a valid supplier.");
+        const inv = await db.inventoryItem.findMany({ where: { id: { in: p.items.map(i => i.inventoryItemId) } } });
+        const byId = Object.fromEntries(inv.map((i: any) => [i.id, i]));
+        for (const i of p.items) if (!byId[i.inventoryItemId]) return err("An inventory item no longer exists.");
+        const items = p.items.map(i => ({ inventoryItemId: i.inventoryItemId, name: byId[i.inventoryItemId].name,
+          unit: byId[i.inventoryItemId].unit, quantity: i.quantity, unitCost: money(i.unitCost),
+          lineTotal: money(i.quantity * i.unitCost) }));
+        const total = money(items.reduce((s, i) => s + i.lineTotal, 0));
+        if (p.id) {
+          const existing = await db.purchase.findUnique({ where: { id: p.id } });
+          if (!existing) return err("Purchase not found.", 404);
+          if (existing.status === "RECEIVED") return err("A received purchase cannot be edited.", 409);
+          await db.purchase.update({ where: { id: p.id }, data: { supplierId: p.supplierId, supplierName: supplier.name, date: p.date, note: p.note || null, items, total } });
+          await log(user.name, "PURCHASE_UPDATED", `${supplier.name} ${await sym()}${Math.round(total)}`);
+          return NextResponse.json({ ok: true, id: p.id, total });
+        }
+        const pur = await db.purchase.create({ data: { restaurantId: RID, supplierId: p.supplierId, supplierName: supplier.name,
+          date: p.date, note: p.note || null, items, total, status: "PENDING", createdById: user.id, createdByName: user.name } });
+        await log(user.name, "PURCHASE_CREATED", `${supplier.name} ${await sym()}${Math.round(total)} (${items.length} item${items.length === 1 ? "" : "s"})`);
+        return NextResponse.json({ ok: true, id: pur.id, total });
+      }
+      case "receivePurchase": {
+        if (!need("purchases")) return err("Your role cannot manage purchases.", 403);
+        const pur = await db.purchase.findUnique({ where: { id: payload.id } });
+        if (!pur) return err("Purchase not found.", 404);
+        if (pur.status === "RECEIVED") return err("This purchase was already received — stock was added once.", 409);
+        for (const line of pur.items || []) {
+          const item = await db.inventoryItem.findUnique({ where: { id: line.inventoryItemId } });
+          if (!item) continue;
+          const newStock = money(item.stockQty + line.quantity);
+          // Weighted-average cost so recipe costing stays accurate.
+          const newCost = newStock > 0
+            ? money((item.stockQty * item.costPerUnit + line.quantity * line.unitCost) / newStock)
+            : money(line.unitCost);
+          await db.inventoryItem.update({ where: { id: item.id }, data: { stockQty: newStock, costPerUnit: newCost, isActive: true } });
+        }
+        await db.purchase.update({ where: { id: pur.id }, data: { status: "RECEIVED", receivedAt: new Date().toISOString(), receivedByName: user.name } });
+        await notify("PURCHASE", "Purchase received", `${pur.supplierName} — ${await sym()}${Math.round(pur.total).toLocaleString()} added to stock.`);
+        await log(user.name, "PURCHASE_RECEIVED", `${pur.supplierName} ${await sym()}${Math.round(pur.total)}`);
+        return NextResponse.json({ ok: true });
+      }
+      case "deletePurchase": {
+        if (!need("purchases")) return err("Your role cannot manage purchases.", 403);
+        const pur = await db.purchase.findUnique({ where: { id: payload.id } });
+        if (!pur) return err("Purchase not found.", 404);
+        if (pur.status === "RECEIVED") return err("A received purchase cannot be deleted (stock already added).", 409);
+        await db.purchase.delete({ where: { id: pur.id } });
+        await log(user.name, "PURCHASE_DELETED", `${pur.supplierName} ${await sym()}${Math.round(pur.total)}`);
+        return NextResponse.json({ ok: true });
+      }
+      // ---------- Batch 2: Waste log ----------
+      case "logWaste": {
+        if (!need("inventory")) return err("Your role cannot manage inventory / waste.", 403);
+        const p = z.object({ inventoryItemId: z.string().min(1), quantity: z.number().positive(),
+          reason: z.enum(["EXPIRY", "SPOILAGE", "OTHER"]), note: z.string().optional(),
+          date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() }).parse(payload);
+        const item = await db.inventoryItem.findUnique({ where: { id: p.inventoryItemId } });
+        if (!item) return err("Inventory item not found.", 404);
+        if (p.quantity > item.stockQty) return err(`Only ${item.stockQty} ${item.unit} of ${item.name} in stock — waste cannot exceed stock.`, 409);
+        const cost = money(p.quantity * item.costPerUnit);
+        const waste = await db.wasteLog.create({ data: { restaurantId: RID, inventoryItemId: item.id, itemName: item.name,
+          unit: item.unit, quantity: p.quantity, reason: p.reason, note: p.note || null,
+          date: p.date || new Date().toISOString().slice(0, 10), unitCost: item.costPerUnit, cost,
+          createdById: user.id, createdByName: user.name } });
+        await db.inventoryItem.update({ where: { id: item.id }, data: { stockQty: money(item.stockQty - p.quantity) } });
+        await log(user.name, "WASTE_LOGGED", `${item.name} ${p.quantity} ${item.unit} (${p.reason}) ${await sym()}${Math.round(cost)}`);
+        return NextResponse.json({ ok: true, id: waste.id, cost });
+      }
+      case "deleteWaste": {
+        if (!need("inventory")) return err("Your role cannot manage inventory / waste.", 403);
+        const waste = await db.wasteLog.findUnique({ where: { id: payload.id } });
+        if (!waste) return err("Waste entry not found.", 404);
+        const item = await db.inventoryItem.findUnique({ where: { id: waste.inventoryItemId } });
+        if (item) await db.inventoryItem.update({ where: { id: item.id }, data: { stockQty: money(item.stockQty + waste.quantity) } });
+        await db.wasteLog.delete({ where: { id: waste.id } });
+        await log(user.name, "WASTE_DELETED", `${waste.itemName} ${waste.quantity} ${waste.unit} restored to stock`);
         return NextResponse.json({ ok: true });
       }
       default: return err("Unknown action: " + action);

@@ -13,7 +13,7 @@ async function handleGet() {
   await autoCompleteDue();
   await ensureDailyBackup().catch(e => console.error("daily backup failed", e));
   const can = (m: string) => hasModule(user, m);
-  const [setting, heldOrders, roles, users, categories, menuItems, tables, customers, inventory, staff, allOrders, allPayments, notifications, activity, myReads] = await Promise.all([
+  const [setting, heldOrders, roles, users, categories, menuItems, tables, customers, inventory, staff, allOrders, allPayments, notifications, activity, myReads, cashShifts, cashEntries, expenses, suppliers, purchases, wasteLogs] = await Promise.all([
     db.setting.findUnique({ where: { restaurantId: RID } }),
     can("pos") ? db.heldOrder.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" } }) : [],
     can("staff") ? db.role.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "asc" } }) : [],
@@ -22,15 +22,21 @@ async function handleGet() {
     (can("pos") || can("menu") || can("dashboard") || can("reports")) ? db.menuItem.findMany({ where: { restaurantId: RID, isActive: true }, include: { category: true, recipe: { include: { inventoryItem: true } } }, orderBy: { name: "asc" } }) : [],
     (can("dashboard") || can("pos") || can("tables")) ? db.diningTable.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }) : [],
     (can("customers") || can("pos")) ? db.customer.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }) : [],
-    (can("inventory") || can("menu") || can("dashboard") || can("pos")) ? db.inventoryItem.findMany({ where: { restaurantId: RID, isActive: true }, orderBy: { name: "asc" } }) : [],
+    (can("inventory") || can("menu") || can("dashboard") || can("pos") || can("purchases")) ? db.inventoryItem.findMany({ where: { restaurantId: RID, isActive: true }, orderBy: { name: "asc" } }) : [],
     can("staff") ? db.staff.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }) : [],
     (can("orders") || can("kitchen") || can("pos") || can("dashboard") || can("payments") || can("reports") || can("customers"))
       ? db.order.findMany({ where: { restaurantId: RID }, include: { items: true, payments: true, table: true, customer: true }, orderBy: { createdAt: "desc" } }) : [],
-    (can("payments") || can("reports") || can("dashboard")) ? db.payment.findMany({ where: { restaurantId: RID }, include: { order: true }, orderBy: { createdAt: "desc" } }) : [],
+    (can("payments") || can("reports") || can("dashboard") || can("cash")) ? db.payment.findMany({ where: { restaurantId: RID }, include: { order: true }, orderBy: { createdAt: "desc" } }) : [],
     can("notifications") ? db.notification.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 50 }) : [],
     (can("settings") || can("reports")) ? db.activityLog.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 100 })
       : can("dashboard") ? db.activityLog.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 10 }) : [],
     db.notificationRead.findMany({ where: { userId: user.id } }).catch(() => []),
+    can("cash") ? db.cashShift.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 60 }) : [],
+    can("cash") ? db.cashEntry.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 300 }) : [],
+    (can("expenses") || can("reports") || can("dashboard") || can("cash")) ? db.expense.findMany({ where: { restaurantId: RID }, orderBy: { date: "desc" } }) : [],
+    can("purchases") ? db.supplier.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }) : [],
+    can("purchases") ? db.purchase.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 200 }) : [],
+    (can("inventory") || can("reports") || can("dashboard")) ? db.wasteLog.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 200 }) : [],
   ]);
 
   // Slim setting for everyone (same fields the public order page exposes);
@@ -71,8 +77,11 @@ async function handleGet() {
     ? allPayments.slice(0, 150).map((p: any) => ({ id: p.id, orderId: p.orderId, method: p.method, amount: p.amount, isRefund: !!p.isRefund, reason: p.reason || null, reference: p.reference || null, createdByName: p.createdByName || null, createdAt: p.createdAt, order: p.order ? { number: p.order.number } : null }))
     : [];
   const aggregates = (can("dashboard") || can("reports") || can("payments") || can("customers"))
-    ? buildAggregates(allOrders, allPayments, menuItems) : null;
+    ? buildAggregates(allOrders, allPayments, menuItems, expenses, wasteLogs) : null;
   if (aggregates && !can("customers")) delete (aggregates as any).customerStats;
+  if (aggregates && !can("expenses") && !can("reports")) {
+    for (const r of Object.values((aggregates as any).ranges || {})) { delete (r as any).expenses; delete (r as any).netProfit; delete (r as any).expenseByCategory; }
+  }
   if (aggregates && !can("dashboard") && !can("reports") && !can("payments")) {
     delete (aggregates as any).ranges; delete (aggregates as any).dashboard;
   }
@@ -88,6 +97,26 @@ async function handleGet() {
       isRead: !!n.isRead || readSet.has(n.id), // per-user read state (legacy global read kept)
     }));
 
+  // Cash shift totals: live for the open shift, stored snapshot for closed.
+  const slimShifts = (cashShifts || []).map((sh: any) => {
+    if (sh.status === "CLOSED") return sh;
+    const cashSales = allPayments.filter((x: any) => x.shiftId === sh.id && x.method === "CASH")
+      .reduce((sum: number, x: any) => sum + (x.isRefund ? -x.amount : x.amount), 0);
+    const entries = (cashEntries || []).filter((e: any) => e.shiftId === sh.id);
+    const cashIn = entries.filter((e: any) => e.type === "IN").reduce((sum: number, e: any) => sum + e.amount, 0);
+    const cashOut = entries.filter((e: any) => e.type === "OUT").reduce((sum: number, e: any) => sum + e.amount, 0);
+    const cashExpenses = (expenses || []).filter((e: any) => e.shiftId === sh.id && e.status === "APPROVED" && e.method === "CASH")
+      .reduce((sum: number, e: any) => sum + e.amount, 0);
+    return { ...sh, cashSales, cashIn, cashOut, cashExpenses,
+      expectedCash: sh.openingCash + cashSales + cashIn - cashOut - cashExpenses };
+  });
+  const slimSuppliers = (suppliers || []).filter((x: any) => x.isActive !== false).map((sup: any) => {
+    const mine = (purchases || []).filter((x: any) => x.supplierId === sup.id);
+    return { ...sup, purchaseCount: mine.length,
+      totalSpent: mine.filter((x: any) => x.status === "RECEIVED").reduce((sum: number, x: any) => sum + x.total, 0),
+      pendingTotal: mine.filter((x: any) => x.status !== "RECEIVED").reduce((sum: number, x: any) => sum + x.total, 0) };
+  });
+
   return NextResponse.json({
     user,
     setting: can("settings") ? { ...setting, stockPolicy: setting?.stockPolicy || "WARN" } : slimSetting,
@@ -100,18 +129,24 @@ async function handleGet() {
       category: m.category ? { id: m.category.id, name: m.category.name } : null,
       station: m.station, dietaryTags: m.dietaryTags, prepMinutes: m.prepMinutes,
       description: m.description || null, isAvailable: m.isAvailable,
-      recipe: (m.recipe || []).map((r: any) => ({ id: r.id, inventoryItemId: r.inventoryItemId, quantity: r.quantity, inventoryItem: r.inventoryItem ? { id: r.inventoryItem.id, name: r.inventoryItem.name, unit: r.inventoryItem.unit } : null })),
+      recipe: (m.recipe || []).map((r: any) => ({ id: r.id, inventoryItemId: r.inventoryItemId, quantity: r.quantity, inventoryItem: r.inventoryItem ? { id: r.inventoryItem.id, name: r.inventoryItem.name, unit: r.inventoryItem.unit, costPerUnit: (can("menu") || can("inventory") || can("reports") || can("dashboard")) ? r.inventoryItem.costPerUnit : 0 } : null })),
     })),
     tables,
     customers: seeCustomers ? customers.map((c: any) => ({ id: c.id, name: c.name, phone: c.phone || null, email: c.email || null, notes: c.notes || null, createdAt: c.createdAt })) : [],
     inventory: inventory.map((i: any) => ({
       id: i.id, name: i.name, unit: i.unit, stockQty: i.stockQty, reorderLevel: i.reorderLevel,
-      costPerUnit: (can("inventory") || can("dashboard")) ? i.costPerUnit : 0,
+      costPerUnit: (can("inventory") || can("dashboard") || can("purchases") || can("menu") || can("reports")) ? i.costPerUnit : 0,
     })),
     staff: can("staff") ? staff : [],
     orders, payments,
     notifications: slimNotifications,
     activity,
     aggregates,
+    cashShifts: slimShifts,
+    cashEntries: can("cash") ? cashEntries : [],
+    expenses: (can("expenses") || can("reports")) ? expenses : [],
+    suppliers: slimSuppliers,
+    purchases: can("purchases") ? purchases : [],
+    wasteLogs: (can("inventory") || can("reports")) ? wasteLogs : [],
   });
 }

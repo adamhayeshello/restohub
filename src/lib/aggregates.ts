@@ -3,7 +3,7 @@
 // payments, so reports stay correct even though the bootstrap order list
 // is trimmed for speed. Mirrors the math the Reports/Dashboard pages used.
 const dayKey = (d: Date) => d.toDateString();
-function rangeAgg(orders: any[], payments: any[], days: number, range: string) {
+function rangeAgg(orders: any[], payments: any[], days: number, range: string, expenses: any[] = [], waste: any[] = [], menuItems: any[] = []) {
   const since = new Date(); since.setHours(0, 0, 0, 0); since.setDate(since.getDate() - (days - 1));
   const inRange = orders.filter(o => o.status !== "CANCELLED" && new Date(o.createdAt) >= since);
   const sales = inRange.reduce((s, o) => s + o.total, 0);
@@ -20,12 +20,25 @@ function rangeAgg(orders: any[], payments: any[], days: number, range: string) {
         return { label: d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }),
           sales: inRange.filter(o => dayKey(new Date(o.createdAt)) === dayKey(d)).reduce((s, o) => s + o.total, 0) };
       });
-  const itemMap: Record<string, { name: string; qty: number; revenue: number }> = {};
+  const unitCost = (menuItemId: string) => {
+    const mi = menuItems.find(m => m.id === menuItemId);
+    if (!mi) return 0;
+    return (mi.recipe || []).reduce((sum: number, r: any) => sum + r.quantity * (r.inventoryItem?.costPerUnit || 0), 0);
+  };
+  const itemMap: Record<string, { name: string; qty: number; revenue: number; cost: number }> = {};
   for (const o of inRange) for (const it of o.items || []) {
-    itemMap[it.nameSnapshot] ??= { name: it.nameSnapshot, qty: 0, revenue: 0 };
+    itemMap[it.nameSnapshot] ??= { name: it.nameSnapshot, qty: 0, revenue: 0, cost: 0 };
     itemMap[it.nameSnapshot].qty += it.quantity;
     itemMap[it.nameSnapshot].revenue += it.priceSnapshot * it.quantity;
+    itemMap[it.nameSnapshot].cost += unitCost(it.menuItemId) * it.quantity;
   }
+  // Approved expenses in period (by expense date) -> net profit.
+  const expInRange = expenses.filter(e => e.status === "APPROVED" && new Date(e.date) >= since);
+  const expensesTotal = expInRange.reduce((sum, e) => sum + e.amount, 0);
+  const expCatMap: Record<string, number> = {};
+  for (const e of expInRange) expCatMap[e.category] = (expCatMap[e.category] || 0) + e.amount;
+  const wasteCost = waste.filter(w => new Date(w.date || w.createdAt) >= since)
+    .reduce((sum, w) => sum + (w.cost || 0), 0);
   const payMap: Record<string, number> = {};
   for (const p of payments.filter(x => new Date(x.createdAt) >= since && !x.isRefund))
     payMap[p.method] = (payMap[p.method] || 0) + p.amount;
@@ -40,10 +53,15 @@ function rangeAgg(orders: any[], payments: any[], days: number, range: string) {
       count: inRange.filter(o => o.channel === c).length,
     })),
     payMix: Object.entries(payMap).map(([name, value]) => ({ name, value })),
-    topItems: Object.values(itemMap).sort((a, b) => b.revenue - a.revenue).slice(0, 8),
+    expenses: expensesTotal,
+    netProfit: sales - expensesTotal,
+    expenseByCategory: Object.entries(expCatMap).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value),
+    wasteCost,
+    topItems: Object.values(itemMap).sort((a, b) => b.revenue - a.revenue).slice(0, 8)
+      .map(t => ({ ...t, profit: t.revenue - t.cost, marginPct: t.revenue > 0 ? Math.round((t.revenue - t.cost) / t.revenue * 100) : 0 })),
   };
 }
-export function buildAggregates(orders: any[], payments: any[], menuItems: any[]) {
+export function buildAggregates(orders: any[], payments: any[], menuItems: any[], expenses: any[] = [], waste: any[] = []) {
   const today = dayKey(new Date());
   const todayOrders = orders.filter(o => dayKey(new Date(o.createdAt)) === today && o.status !== "CANCELLED");
   const chartToday = Array.from({ length: 12 }, (_, i) => ({ label: `${10 + i}:00`, sales: 0 }));
@@ -73,9 +91,9 @@ export function buildAggregates(orders: any[], payments: any[], menuItems: any[]
   return {
     totalOrders: orders.length,
     ranges: {
-      Daily: rangeAgg(orders, payments, 1, "Daily"),
-      Weekly: rangeAgg(orders, payments, 7, "Weekly"),
-      Monthly: rangeAgg(orders, payments, 30, "Monthly"),
+      Daily: rangeAgg(orders, payments, 1, "Daily", expenses, waste, menuItems),
+      Weekly: rangeAgg(orders, payments, 7, "Weekly", expenses, waste, menuItems),
+      Monthly: rangeAgg(orders, payments, 30, "Monthly", expenses, waste, menuItems),
     },
     dashboard: {
       salesToday: todayOrders.reduce((s, o) => s + o.total, 0),

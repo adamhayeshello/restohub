@@ -55,6 +55,9 @@ const statusColors: Record<string, string> = {
   UNPAID: "bg-red-100 text-red-800", PARTIAL: "bg-amber-100 text-amber-800", PAID: "bg-emerald-100 text-emerald-800", REFUNDED: "bg-purple-100 text-purple-800",
   AVAILABLE: "bg-emerald-100 text-emerald-800", OCCUPIED: "bg-amber-100 text-amber-800", RESERVED: "bg-blue-100 text-blue-800", CLEANING: "bg-stone-200 text-stone-700",
   ACTIVE: "bg-emerald-100 text-emerald-800", INACTIVE: "bg-stone-200 text-stone-600",
+  OPEN: "bg-emerald-100 text-emerald-800", CLOSED: "bg-stone-200 text-stone-700",
+  PENDING: "bg-amber-100 text-amber-800", APPROVED: "bg-emerald-100 text-emerald-800",
+  REJECTED: "bg-red-100 text-red-800", RECEIVED: "bg-emerald-100 text-emerald-800",
 };
 export function Pill({ value }: { value: string }) {
   return <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${statusColors[value] || "bg-stone-100 text-stone-700"}`}>

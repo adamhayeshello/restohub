@@ -13,7 +13,7 @@ const ACCOUNTS = [
   { name: "Ali Cashier", email: "cashier@restohub.local", password: "cashier123", role: "CASHIER" },
   { name: "Usman Kitchen", email: "kitchen@restohub.local", password: "kitchen123", role: "KITCHEN" },
 ];
-const SEED_VERSION = 7;
+const SEED_VERSION = 8;
 const CONTENT_TABLES = [
   "orderItem", "payment", "order", "recipeIngredient", "menuItem", "category",
   "inventoryItem", "diningTable", "customer", "staff", "notification", "activityLog",
@@ -59,7 +59,7 @@ async function init() {
       await ensureTables();
       await ensureMenu();
       if (again.version < 6) await fillStockRandom();
-      await ensureRoles();
+      await ensureRoles(again.version < 8);
     } else if (restaurant) {
       // One-time reset of the old demo dataset: wipe all content,
       // keep only the owner account, restore fresh default settings.
@@ -188,7 +188,7 @@ async function fillStockRandom() {
   }
 }
 
-async function ensureRoles() {
+async function ensureRoles(grantBatch2Modules = false) {
   // Seed v7: roles & permissions. Creates system roles once, maps existing
   // accounts (Owner->Super Admin, Manager->Admin, Cashier, Kitchen) by
   // roleId without touching credentials or any content data. Custom roles
@@ -197,6 +197,19 @@ async function ensureRoles() {
   for (const def of SYSTEM_ROLES) {
     let row = await db.role.findUnique({ where: { key: def.key } });
     if (!row) row = await db.role.create({ data: { restaurantId: RID, key: def.key, name: def.name, description: def.description, permissions: def.permissions, isSystem: true } });
+    else if (grantBatch2Modules) {
+      // Seed v8 (Batch 2) one-time grant, preserving every other edited
+      // permission: Admin gets cash+expenses+purchases, Cashier gets
+      // cash+expenses, Kitchen gets none. Super Admin is always full.
+      // Custom roles are untouched — Super Admin can grant via Staff page.
+      const grant: Record<string, string[]> = { ADMIN: ["cash", "expenses", "purchases"], CASHIER: ["cash", "expenses"] };
+      const add = grant[def.key] || [];
+      if (add.length) {
+        const perms = row.permissions || { modules: [], actions: [] };
+        const modules = [...new Set([...(perms.modules || []), ...add])];
+        row = await db.role.update({ where: { id: row.id }, data: { permissions: { modules, actions: perms.actions || [] } } });
+      }
+    }
     byKey[def.key] = row;
   }
   const users = await db.user.findMany({ where: { restaurantId: RID } });
