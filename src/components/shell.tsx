@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, ReactNode } from "react";
-import { LayoutDashboard, MonitorSmartphone, ReceiptText, ChefHat, BookOpen, Users, Boxes, UserCog, CreditCard, Banknote, Receipt, Truck, BarChart3, Bell, Settings, Menu, X, Search, Moon, Sun, LogOut, UtensilsCrossed, CalendarCheck, Bike, TicketPercent, Building2, ChevronDown } from "lucide-react";
+import { LayoutDashboard, MonitorSmartphone, ReceiptText, ChefHat, BookOpen, Users, Boxes, UserCog, CreditCard, Banknote, Receipt, Truck, BarChart3, Bell, Settings, Menu, X, Search, Moon, Sun, LogOut, UtensilsCrossed, CalendarCheck, Bike, TicketPercent, Building2, ChevronDown, ChevronsLeft, PanelLeft } from "lucide-react";
 import { useApp, clearAppCache } from "@/lib/client";
 import { Loading } from "./ui";
 
@@ -43,6 +43,9 @@ export default function Shell({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [collapsed, setCollapsed] = useState<string[]>([]);
+  const [mini, setMini] = useState(false);
+  useEffect(() => { try { setMini(localStorage.getItem("rh-sidebar-mini") === "1"); } catch { /* ignore */ } }, []);
+  const toggleMini = () => setMini(prev => { try { localStorage.setItem("rh-sidebar-mini", prev ? "0" : "1"); } catch { /* ignore */ } return !prev; });
   useEffect(() => { try { setCollapsed(JSON.parse(localStorage.getItem("rh-sidebar-collapsed") || "[]")); } catch { /* ignore */ } }, []);
   const toggleGroup = (label: string) => setCollapsed(prev => {
     const next = prev.includes(label) ? prev.filter(x => x !== label) : [...prev, label];
@@ -73,37 +76,49 @@ export default function Shell({ children }: { children: ReactNode }) {
     ...(data?.menuItems || []).filter((m: { name: string }) => m.name.toLowerCase().includes(q.toLowerCase())).slice(0, 4).map((m: { name: string }) => ({ label: m.name, href: "/admin/menu", kind: "Menu item" })),
   ] : [];
   const logout = async () => { clearAppCache(); await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "logout" }) }); router.replace("/admin/login"); };
-  const sidebar = (
+  const EASE = "duration-[1000ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none";
+  const renderSidebar = (isMini: boolean) => (
     <div className="flex h-full flex-col bg-[#221610] text-amber-50">
-      <div className="flex items-center gap-3 px-5 py-5">
-        <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-amber-600"><UtensilsCrossed size={20} /></div>
-        <div><p className="font-bold leading-tight">RestoHub</p><p className="text-[11px] text-amber-200/60">Restaurant OS</p></div>
+
+      <div className={`flex items-center py-5 transition-[padding] ${EASE} ${isMini ? "justify-center px-2" : "gap-3 px-5"}`}>
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-amber-600 shadow-lg shadow-amber-900/40" title="RestoHub"><UtensilsCrossed size={20} /></div>
+        <div className={`overflow-hidden whitespace-nowrap transition-[opacity,width] duration-300 motion-reduce:transition-none ${isMini ? "w-0 opacity-0" : "w-auto opacity-100 delay-300"}`}><p className="font-bold leading-tight">RestoHub</p><p className="text-[11px] text-amber-200/60">Restaurant OS</p></div>
         <button className="ml-auto lg:hidden" onClick={() => setOpen(false)} aria-label="Close menu"><X size={20} /></button>
       </div>
-      <nav className="no-scrollbar flex-1 overflow-y-auto px-3 pb-4">
+      <nav className={`no-scrollbar flex-1 overflow-y-auto overflow-x-hidden pb-4 transition-[padding] ${EASE} ${isMini ? "px-2" : "px-3"}`}>
         {NAV_GROUPS.map(group => {
           const items = group.keys.map(k => nav.find(n => n.key === k)).filter(Boolean) as typeof nav;
           if (items.length === 0) return null;
           const hasActive = items.some(n => pathname === n.href);
-          const isOpen = hasActive || !collapsed.includes(group.label);
+          const isOpen = isMini || hasActive || !collapsed.includes(group.label);
           const groupUnread = group.keys.includes("notifications") ? unread : 0;
           return (
             <div key={group.label} className="mb-1">
+              {isMini ? (
+                <div className="flex items-center justify-center py-2" title={group.label} aria-label={group.label}>
+                  <span className={`h-1 w-6 rounded-full transition-colors duration-500 ${hasActive ? "bg-amber-500" : "bg-amber-200/25"}`} />
+                </div>
+              ) : (
               <button onClick={() => toggleGroup(group.label)} aria-expanded={isOpen}
                 className="flex w-full items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold uppercase tracking-widest text-amber-200/50 hover:bg-white/5 hover:text-amber-100/80 transition">
                 <span className="flex-1 text-left">{group.label}</span>
                 {!isOpen && groupUnread > 0 && <span className="rounded-full bg-red-500 px-2 py-0.5 text-[11px] font-bold normal-case tracking-normal text-white">{groupUnread}</span>}
                 <ChevronDown size={14} className={`transition-transform duration-200 ${isOpen ? "" : "-rotate-90"}`} />
               </button>
+              )}
               {isOpen && (
                 <div className="space-y-0.5">
                   {items.map(n => {
                     const active = pathname === n.href;
                     return (
-                      <Link key={n.key} href={n.href} prefetch onClick={() => setOpen(false)}
-                        className={`flex items-center gap-3 rounded-xl px-3 py-2 text-sm font-medium transition hover:translate-x-0.5 ${active ? "bg-amber-600 text-white shadow" : "text-amber-100/80 hover:bg-white/10"}`}>
-                        <n.icon size={17} />{n.label}
-                        {n.key === "notifications" && unread > 0 && <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[11px] font-bold text-white">{unread}</span>}
+                      <Link key={n.key} href={n.href} prefetch onClick={() => setOpen(false)} title={isMini ? n.label : undefined} aria-label={n.label}
+                        className={`relative flex items-center rounded-xl py-2 text-sm font-medium transition-[background-color,color,padding,transform] duration-500 motion-reduce:transition-none ${isMini ? "justify-center px-0" : "gap-3 px-3 hover:translate-x-0.5"} ${active ? "bg-amber-600 text-white shadow" : "text-amber-100/80 hover:bg-white/10"}`}>
+                        <span className="relative shrink-0">
+                          <n.icon size={isMini ? 19 : 17} className="transition-[width,height] duration-500 motion-reduce:transition-none" />
+                          {isMini && n.key === "notifications" && unread > 0 && <span className="absolute -right-1.5 -top-1.5 h-2.5 w-2.5 rounded-full bg-red-500 ring-2 ring-[#221610]" />}
+                        </span>
+                        <span className={`overflow-hidden whitespace-nowrap transition-[opacity,width] duration-300 motion-reduce:transition-none ${isMini ? "w-0 opacity-0" : "w-auto opacity-100 delay-300"}`}>{n.label}</span>
+                        {!isMini && n.key === "notifications" && unread > 0 && <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[11px] font-bold text-white">{unread}</span>}
                       </Link>
                     );
                   })}
@@ -113,20 +128,32 @@ export default function Shell({ children }: { children: ReactNode }) {
           );
         })}
       </nav>
-      <div className="border-t border-white/10 p-4">
-        <p className="text-sm font-semibold truncate">{user?.name}</p>
-        <p className="text-[11px] uppercase tracking-wide text-amber-200/60">{user?.role}</p>
-        <button onClick={logout} className="mt-3 flex items-center gap-2 rounded-xl bg-white/10 px-3 py-2 text-sm hover:bg-white/15 w-full"><LogOut size={16} /> Logout</button>
+      <div className={`border-t border-white/10 transition-[padding] ${EASE} ${isMini ? "p-2" : "p-4"}`}>
+        <div className={`flex items-center ${isMini ? "justify-center" : "gap-3"}`} title={isMini ? `${user?.name || ""} · ${user?.role || ""}` : undefined}>
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-amber-600/25 text-sm font-bold text-amber-200">{(user?.name || "R").trim().charAt(0).toUpperCase()}</div>
+          <div className={`min-w-0 overflow-hidden whitespace-nowrap transition-[opacity,width] duration-300 motion-reduce:transition-none ${isMini ? "w-0 opacity-0" : "w-auto opacity-100 delay-300"}`}>
+            <p className="text-sm font-semibold truncate">{user?.name}</p>
+            <p className="text-[11px] uppercase tracking-wide text-amber-200/60">{user?.role}</p>
+          </div>
+        </div>
+        <button onClick={logout} title={isMini ? "Logout" : undefined} aria-label="Logout" className={`mt-3 flex items-center rounded-xl bg-white/10 py-2 text-sm transition-[background-color,padding] duration-500 motion-reduce:transition-none hover:bg-white/15 w-full ${isMini ? "justify-center px-0" : "gap-2 px-3"}`}><LogOut size={16} className="shrink-0" /><span className={`overflow-hidden whitespace-nowrap transition-[opacity,width] duration-300 motion-reduce:transition-none ${isMini ? "w-0 opacity-0" : "w-auto opacity-100 delay-300"}`}>Logout</span></button>
       </div>
     </div>
   );
   return (
     <div className="min-h-screen bg-[#faf3e7] text-stone-900 dark:bg-[#17100a] dark:text-amber-50">
-      <aside className="fixed inset-y-0 left-0 z-40 hidden w-64 lg:block">{sidebar}</aside>
-      {open && <div className="fixed inset-0 z-50 lg:hidden"><div className="absolute inset-0 bg-black/50" onClick={() => setOpen(false)} /><div className="absolute inset-y-0 left-0 w-72">{sidebar}</div></div>}
-      <div className="lg:pl-64">
+      <aside className={`fixed inset-y-0 left-0 z-40 hidden transition-[width] ${EASE} lg:block ${mini ? "w-[76px]" : "w-64"}`}>
+        {renderSidebar(mini)}
+        <button onClick={toggleMini} aria-label={mini ? "Expand sidebar" : "Collapse sidebar"} title={mini ? "Expand sidebar" : "Collapse sidebar"}
+          className="absolute -right-3.5 top-1/2 z-50 flex h-14 w-7 -translate-y-1/2 items-center justify-center rounded-full border border-amber-900/20 bg-[#221610] text-amber-200 shadow-xl transition hover:bg-amber-700 hover:text-white">
+          <ChevronsLeft size={16} className={`transition-transform ${EASE} ${mini ? "rotate-180" : ""}`} />
+        </button>
+      </aside>
+      {open && <div className="fixed inset-0 z-50 lg:hidden"><div className="absolute inset-0 bg-black/50" onClick={() => setOpen(false)} /><div className="absolute inset-y-0 left-0 w-72">{renderSidebar(false)}</div></div>}
+      <div className={`transition-[padding] ${EASE} ${mini ? "lg:pl-[76px]" : "lg:pl-64"}`}>
         <header className="sticky top-0 z-30 flex items-center gap-3 border-b border-amber-900/10 dark:border-white/10 bg-[#faf3e7]/90 dark:bg-[#17100a]/90 backdrop-blur px-4 py-3 sm:px-6">
           <button className="lg:hidden rounded-xl border border-amber-900/15 dark:border-white/15 p-2" onClick={() => setOpen(true)} aria-label="Open menu"><Menu size={18} /></button>
+          <button className="hidden lg:block rounded-xl border border-amber-900/15 dark:border-white/15 p-2 transition hover:bg-amber-100/60 dark:hover:bg-white/10" onClick={toggleMini} aria-label={mini ? "Expand sidebar" : "Collapse sidebar"} title={mini ? "Expand sidebar" : "Collapse sidebar"}><PanelLeft size={18} /></button>
           <div className="relative flex-1 max-w-md">
             <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 opacity-50" />
             <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search screens, orders, menu…"
