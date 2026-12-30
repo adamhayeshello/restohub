@@ -11,6 +11,7 @@ export const useApp = () => { const c = useContext(AppCtx); if (!c) throw new Er
    admin tabs renders instantly from cache (no skeleton flash) while a
    silent background refresh keeps data fresh. Skeleton = first load only. */
 let cachedData: Data | null = null;
+async function safeJson(r: Response): Promise<any> { const t = await r.text().catch(() => ""); if (!t) return {}; try { return JSON.parse(t); } catch { return {}; } }
 export function clearAppCache() { cachedData = null; }
 
 export function AppProvider({ children }: { children: ReactNode }) {
@@ -36,8 +37,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     try {
       const r = await fetch("/api/bootstrap", { cache: "no-store", signal: ctrl.signal });
       if (r.status === 401) { clearAppCache(); setData(null); router.replace("/admin/login"); return; }
-      if (!r.ok) throw new Error("Failed to load data");
-      const j = await r.json();
+      const j = await safeJson(r);
+      if (!r.ok || !j || !j.user) throw new Error(j?.error || "Failed to load data — please retry.");
       cachedData = j; setData(j); setError("");
     } catch (e) {
       const msg = e instanceof Error && e.name === "AbortError"
@@ -51,8 +52,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => { const t = setInterval(() => { if (!document.hidden) refresh(); }, 5000); return () => clearInterval(t); }, [refresh]);
   const act = useCallback(async (action: string, payload: any = {}) => {
     const r = await fetch("/api/actions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, payload }) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) { toast(j.error || "Something went wrong", false); throw new Error(j.error || "Failed"); }
+    const j = await safeJson(r);
+    if (!r.ok) { const m = j.error || "Something went wrong — please try again."; toast(m, false); throw new Error(m); }
     await refresh();
     return j;
   }, [refresh, toast]);

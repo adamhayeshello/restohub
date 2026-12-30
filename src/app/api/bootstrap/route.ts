@@ -3,7 +3,8 @@ import { db, RID } from "@/lib/db";
 import { ensureSeed } from "@/lib/seed";
 import { currentUser, hasModule } from "@/lib/auth";
 import { autoCompleteDue } from "@/lib/timing";
-export async function GET() {
+export async function GET() { try { return await handleGet(); } catch (e) { console.error("bootstrap failed", e); return NextResponse.json({ error: "Failed to load data — please retry." }, { status: 500 }); } }
+async function handleGet() {
   await ensureSeed();
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Not signed in" }, { status: 401 });

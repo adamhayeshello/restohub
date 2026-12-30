@@ -3,6 +3,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const rs = (n: number) => "Rs. " + Math.round(n).toLocaleString();
+// Safe JSON: empty/non-JSON responses never surface raw parse errors
+async function safeJson(r: Response): Promise<any> { const t = await r.text().catch(() => ""); if (!t) return {}; try { return JSON.parse(t); } catch { return {}; } }
 
 export default function OrderPage() {
   const [data, setData] = useState<any>(null);
@@ -11,12 +13,11 @@ export default function OrderPage() {
   const [name, setName] = useState(""); const [phone, setPhone] = useState("");
   const [channel, setChannel] = useState("DINE_IN"); const [tableId, setTableId] = useState("");
   const [address, setAddress] = useState(""); const [note, setNote] = useState("");
-  const [placing, setPlacing] = useState(false); const [error, setError] = useState("");
+  const [placing, setPlacing] = useState(false); const [orderKey, setOrderKey] = useState(""); const [error, setError] = useState("");
   const [placed, setPlaced] = useState<any>(null);
   const [recent, setRecent] = useState<any[]>([]); // ALL active orders pinned
   const [myIds, setMyIds] = useState<string[]>([]);
-  const [recentOpen, setRecentOpen] = useState(true);
-  useEffect(() => { if (window.innerWidth < 1280) setRecentOpen(false); }, []);
+  const [recentOpen, setRecentOpen] = useState(false); // default OFF on all sizes; user opens when needed
   const [editing, setEditing] = useState<any>(null); // pinned order being edited
   const [editItems, setEditItems] = useState<Record<string, number>>({});
   const [editTableId, setEditTableId] = useState("");
@@ -28,8 +29,10 @@ export default function OrderPage() {
   useEffect(() => { const t = setInterval(() => setTick(x => x + 1), 30000); return () => clearInterval(t); }, []);
 
   const load = useCallback(async () => {
+    try {
     const r = await fetch("/api/public", { cache: "no-store" });
-    if (r.ok) setData(await r.json());
+    if (r.ok) { const j = await safeJson(r); if (j && j.menuItems) setData(j); }
+    } catch { /* keep current menu; next poll retries */ }
   }, []);
   useEffect(() => { load(); }, [load]);
 
@@ -40,7 +43,7 @@ export default function OrderPage() {
     try { ids = JSON.parse(localStorage.getItem("rh-recent-orders") || "[]"); } catch { ids = []; }
     const r = await fetch("/api/public?active=1", { cache: "no-store" });
     if (!r.ok) return;
-    const j = await r.json();
+    const j = await safeJson(r);
     const active = j.activeOrders || [];
     const activeIdSet = new Set(active.map((o: any) => o.id));
     const mine = ids.filter(id => activeIdSet.has(id));
@@ -55,7 +58,7 @@ export default function OrderPage() {
     if (!placed?.orderId) return;
     const t = setInterval(async () => {
       const r = await fetch("/api/public?orderId=" + placed.orderId, { cache: "no-store" });
-      if (r.ok) { const j = await r.json(); setPlaced((p: any) => ({ ...p, ...j.order })); }
+      if (r.ok) { const j = await safeJson(r); if (j.order) setPlaced((p: any) => ({ ...p, ...j.order })); }
     }, 4000);
     return () => clearInterval(t);
   }, [placed?.orderId]);
@@ -79,17 +82,19 @@ export default function OrderPage() {
   async function place() {
     setError(""); setPlacing(true);
     try {
+      const key = orderKey || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+      if (!orderKey) setOrderKey(key);
       const r = await fetch("/api/public", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, phone, channel, tableId: tableId || null, address, note,
+        body: JSON.stringify({ clientKey: key, name, phone, channel, tableId: tableId || null, address, note,
           items: cartLines.map(l => ({ menuItemId: l.item.id, quantity: l.q })) }) });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error || "Order failed");
+      const j = await safeJson(r);
+      if (!r.ok || !j.orderId) throw new Error(j.error || "Order could not be placed — please try again.");
       setPlaced({ orderId: j.orderId, number: j.number, total: j.total, status: "CONFIRMED" });
       try {
         const ids = JSON.parse(localStorage.getItem("rh-recent-orders") || "[]");
         localStorage.setItem("rh-recent-orders", JSON.stringify([j.orderId, ...ids.filter((x: string) => x !== j.orderId)]));
       } catch { /* storage unavailable */ }
-      fetchRecent();
+      setOrderKey(""); fetchRecent();
       resetForm();
       load(); // refresh live table statuses for the next order
     } catch (e) { setError(e instanceof Error ? e.message : "Order failed"); }
@@ -114,7 +119,7 @@ export default function OrderPage() {
         body.items = lines;
       }
       const r = await fetch("/api/public", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      const j = await r.json().catch(() => ({}));
+      const j = await safeJson(r);
       if (!r.ok) throw new Error(j.error || "Could not save changes.");
       setEditing(null);
       await fetchRecent(); load();

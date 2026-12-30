@@ -15,7 +15,7 @@ export default function LoginPage() {
   const onSubmit = async (v: Form) => {
     setError("");
     const r = await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(v) });
-    const j = await r.json().catch(() => ({}));
+    const t = await r.text().catch(() => ""); let j: any = {}; try { j = t ? JSON.parse(t) : {}; } catch { j = {}; }
     if (!r.ok) { setError(j.error || "Login failed"); return; }
     const mods: string[] = j.user?.permissions?.modules || [];
     const first = ["dashboard","pos","orders","kitchen","menu","tables","customers","inventory","staff","payments","reports","notifications","settings"].find(m => mods.includes(m));

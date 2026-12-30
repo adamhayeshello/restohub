@@ -6,7 +6,8 @@ import { estimateTimes, autoCompleteDue } from "@/lib/timing";
 
 
 // Public customer ordering API — same database as the staff dashboard.
-export async function GET(req: NextRequest) {
+export async function GET(req: NextRequest) { try { return await handleGet(req); } catch (e) { console.error("public GET failed", e); return NextResponse.json({ error: "Something went wrong — please retry." }, { status: 500 }); } }
+async function handleGet(req: NextRequest) {
   await ensureSeed();
   await autoCompleteDue();
   // Safe public order tracking: only order facts, never customer name/phone.
@@ -161,7 +162,11 @@ async function handleEditOrder(body: any) {
   } });
 }
 
-export async function POST(req: NextRequest) { const body = await req.json().catch(() => ({})); return withBatch(() => handlePost(body)); }
+export async function POST(req: NextRequest) {
+  const body = await req.json().catch(() => ({}));
+  try { return await withBatch(() => handlePost(body)); }
+  catch (e) { console.error("public POST failed", e); return NextResponse.json({ error: "Order could not be placed — please try again." }, { status: 500 }); }
+}
 async function handlePost(body: any) {
   await ensureSeed();
   if (body.action === "editOrder") return handleEditOrder(body);
@@ -170,9 +175,16 @@ async function handlePost(body: any) {
     channel: z.enum(["DINE_IN", "DELIVERY", "TAKEAWAY"]),
     tableId: z.string().nullable().optional(), address: z.string().optional(), note: z.string().optional(),
     items: z.array(z.object({ menuItemId: z.string(), quantity: z.number().int().min(1).max(50) })).min(1),
+    clientKey: z.string().max(80).optional(),
   }).safeParse(body);
   if (!p.success) return NextResponse.json({ error: "Please fill name, phone and add at least one item." }, { status: 400 });
   const d = p.data;
+  // Idempotency: a retry (or DB conflict re-run) with same clientKey returns
+  // the already-created order instead of creating a duplicate.
+  if (d.clientKey) {
+    const existing = await db.order.findUnique({ where: { clientKey: d.clientKey } });
+    if (existing) return NextResponse.json({ ok: true, orderId: existing.id, number: existing.number, total: existing.total, duplicate: true });
+  }
   if (d.channel === "DINE_IN" && !d.tableId) return NextResponse.json({ error: "Please select your table." }, { status: 400 });
   if (d.channel === "DELIVERY" && !d.address) return NextResponse.json({ error: "Please enter delivery address." }, { status: 400 });
   // Table must exist live on the floor; cleaning/reserved cannot take orders.
@@ -209,7 +221,7 @@ async function handlePost(body: any) {
     restaurantId: RID, number, channel: d.channel === "DELIVERY" ? "DELIVERY" : d.channel,
     tableId: d.channel === "DINE_IN" ? d.tableId : null, customerId: customer.id,
     status: "CONFIRMED", subtotal, taxRate, taxAmount, serviceCharge, total,
-    note: noteParts || null, createdByName: "Online order — " + d.name,
+    clientKey: d.clientKey || null, note: noteParts || null, createdByName: "Online order — " + d.name,
     items: { create: d.items.map(i => ({ menuItemId: i.menuItemId, nameSnapshot: byId[i.menuItemId].name, priceSnapshot: byId[i.menuItemId].price, quantity: i.quantity, station: byId[i.menuItemId].station })) },
   }});
   // Stock deduction via recipes (same rule as POS)

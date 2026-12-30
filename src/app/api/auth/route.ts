@@ -4,12 +4,14 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { ensureSeed } from "@/lib/seed";
 import { setSession, clearSession, currentUser } from "@/lib/auth";
-export async function GET() {
+export async function GET() { try { return await handleGet(); } catch (e) { console.error("auth GET failed", e); return NextResponse.json({ error: "Something went wrong — please retry." }, { status: 500 }); } }
+async function handleGet() {
   await ensureSeed();
   const user = await currentUser();
   return NextResponse.json({ user });
 }
-export async function POST(req: NextRequest) {
+export async function POST(req: NextRequest) { try { return await handlePost(req); } catch (e) { console.error("auth POST failed", e); return NextResponse.json({ error: "Sign in failed — please try again." }, { status: 500 }); } }
+async function handlePost(req: NextRequest) {
   await ensureSeed();
   const body = await req.json().catch(() => ({}));
   if (body.action === "logout") { await clearSession(); return NextResponse.json({ ok: true }); }

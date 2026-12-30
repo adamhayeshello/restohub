@@ -38,7 +38,11 @@ async function deductStock(orderId: string, restore = false) {
   }
 }
 
-export async function POST(req: NextRequest) { const body = await req.json().catch(() => ({})); return withBatch(() => handlePost(body)); }
+export async function POST(req: NextRequest) {
+  const body = await req.json().catch(() => ({}));
+  try { return await withBatch(() => handlePost(body)); }
+  catch (e) { console.error("actions POST failed", e); return NextResponse.json({ error: "Something went wrong — please try again." }, { status: 500 }); }
+}
 async function handlePost(body: any) {
   await ensureSeed();
   const user = await currentUser();
