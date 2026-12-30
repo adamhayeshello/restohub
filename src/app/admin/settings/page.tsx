@@ -38,7 +38,7 @@ function Settings() {
             try { await act("saveSettings", { restaurantName: f.restaurantName, currency: f.currency, taxEnabled: f.taxEnabled, taxRate: f.taxRate, serviceChargeRate: f.serviceChargeRate, receiptFooter: f.receiptFooter, orderPrefix: f.orderPrefix }); toast("Settings saved"); }
             catch {} finally { setBusy(false); }
           }}>{busy ? "Saving…" : "Save Settings"}</button>
-          <p className="mt-4 text-xs opacity-60">Order numbers look like {f.orderPrefix}-YYYYMMDD-0001 · Tax default is OFF; turn it on here when needed.</p>
+          <p className="mt-4 text-xs opacity-60">Order numbers look like {f.orderPrefix}-1001 · Tax default is OFF; turn it on here when needed.</p>
         </div>
         <div className={`${card} h-fit p-6 text-center`}>
           <h2 className="font-bold">Table / Menu QR</h2>

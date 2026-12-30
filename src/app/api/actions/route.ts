@@ -6,6 +6,7 @@ import { currentUser, hasModule, hasAction } from "@/lib/auth";
 import bcrypt from "bcryptjs";
 import { sanitizePermissions } from "@/lib/permissions";
 import { estimateTimes, autoCompleteDue } from "@/lib/timing";
+import { nextOrderNumber } from "@/lib/order-number";
 
 const err = (m: string, s = 400) => NextResponse.json({ error: m }, { status: s });
 async function notify(type: string, title: string, body: string) {
@@ -74,9 +75,7 @@ async function handlePost(body: any) {
         const taxAmount = money((subtotal - discountAmount) * taxRate / 100);
         const serviceCharge = p.serviceChargeEnabled ? money((subtotal - discountAmount) * (setting?.serviceChargeRate || 0) / 100) : 0;
         const total = money(subtotal - discountAmount + taxAmount + serviceCharge);
-        const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-        const countToday = await db.order.count({ where: { restaurantId: RID, number: { startsWith: `${setting?.orderPrefix || "RH"}-${stamp}-` } } });
-        const number = `${setting?.orderPrefix || "RH"}-${stamp}-${String(countToday + 1).padStart(4, "0")}`;
+        const number = await nextOrderNumber(setting?.orderPrefix);
         const est = estimateTimes(p.items.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })));
         const order = await db.order.create({ data: {
           ...est,

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { db, RID, money, withBatch } from "@/lib/db";
 import { ensureSeed } from "@/lib/seed";
 import { estimateTimes, autoCompleteDue } from "@/lib/timing";
+import { nextOrderNumber } from "@/lib/order-number";
 
 
 // Public customer ordering API — same database as the staff dashboard.
@@ -211,9 +212,7 @@ async function handlePost(body: any) {
   const taxAmount = money(subtotal * taxRate / 100);
   const serviceCharge = money(subtotal * (setting?.serviceChargeRate || 0) / 100);
   const total = money(subtotal + taxAmount + serviceCharge);
-  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-  const countToday = await db.order.count({ where: { restaurantId: RID, number: { startsWith: `${setting?.orderPrefix || "RH"}-${stamp}-` } } });
-  const number = `${setting?.orderPrefix || "RH"}-${stamp}-${String(countToday + 1).padStart(4, "0")}`;
+  const number = await nextOrderNumber(setting?.orderPrefix);
   const noteParts = [d.channel === "DELIVERY" ? "Delivery: " + d.address : null, d.note || null].filter(Boolean).join(" | ");
   const est = estimateTimes(d.items.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })));
   const order = await db.order.create({ data: {

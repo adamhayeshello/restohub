@@ -13,7 +13,7 @@ const rs = (v: number) => "Rs. " + Math.round(v || 0).toLocaleString();
 
 function related(data: any, n: any) {
   const text = `${n.title} ${n.body}`;
-  const orderNumber = text.match(/[A-Z]{1,6}-\d{8}-\d{4}/)?.[0];
+  const orderNumber = text.match(/[A-Z]{1,6}-(?:\d{8}-\d{4}|\d{4,})/)?.[0];
   const order = orderNumber ? (data?.orders || []).find((o: any) => o.number === orderNumber) : null;
   let item = null;
   if (n.type === "STOCK") {
