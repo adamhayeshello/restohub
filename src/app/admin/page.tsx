@@ -58,7 +58,7 @@ function Dashboard() {
     { label: "Today's Sales", value: salesToday, prefix: "Rs. ", icon: TrendingUp, note: "Live · " + (data?.setting?.currency || "PKR") },
     { label: "Orders Today", value: todayOrders.length, prefix: "", icon: ReceiptText, note: "Dine-in, takeaway + online" },
     { label: "Active Orders", value: active.length, prefix: "", icon: Flame, note: "In kitchen / serving" },
-    { label: "Tables Occupied", value: occupied, prefix: "", suffix: ` / ${(data?.tables || []).length}`, icon: Armchair, note: "Live floor status" },
+    { label: "Tables Busy", value: occupied, prefix: "", suffix: ` / ${(data?.tables || []).length}`, icon: Armchair, note: "Live floor status" },
   ];
   const colors = ["#d97706", "#059669", "#2563eb", "#9333ea", "#dc2626", "#0891b2"];
   return (

@@ -101,7 +101,7 @@ function POS() {
             <div className="mb-3"><label className={label}>Table *</label>
               <select value={tableId} onChange={e => setTableId(e.target.value)} className={input}>
                 <option value="">Select table…</option>
-                {(data?.tables || []).map((t: any) => <option key={t.id} value={t.id}>{t.name} · {t.seats} seats · {t.status}</option>)}
+                {(data?.tables || []).map((t: any) => <option key={t.id} value={t.id}>{t.name} · {t.seats} seats · {t.status === "OCCUPIED" ? "BUSY" : t.status}</option>)}
               </select></div>
           ) : (
             <div className="mb-3"><label className={label}>Customer (optional)</label>
@@ -194,7 +194,7 @@ function POS() {
               </select>
               <select value={transferTableId} onChange={e => setTransferTableId(e.target.value)} className={input}>
                 <option value="">Select new table…</option>
-                {(data?.tables || []).map((t: any) => <option key={t.id} value={t.id}>{t.name} · {t.status}</option>)}
+                {(data?.tables || []).map((t: any) => <option key={t.id} value={t.id}>{t.name} · {t.status === "OCCUPIED" ? "BUSY" : t.status}</option>)}
               </select>
               <button disabled={!transferTableId} className={`${btnGhost} w-full disabled:opacity-45`} onClick={async () => { try { await act("transferOrder", { orderId: transferOrderId || openOrders[0].id, tableId: transferTableId }); toast("Order transferred"); } catch {} }}>Transfer order</button>
             </>}

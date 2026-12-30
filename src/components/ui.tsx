@@ -58,7 +58,7 @@ const statusColors: Record<string, string> = {
 };
 export function Pill({ value }: { value: string }) {
   return <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${statusColors[value] || "bg-stone-100 text-stone-700"}`}>
-    {value === "PREPARING" && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-600" />}{value.replace(/_/g, " ")}</span>;
+    {value === "PREPARING" && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-600" />}{value === "OCCUPIED" ? "BUSY" : value.replace(/_/g, " ")}</span>;
 }
 export function Pills({ options, value, onChange }: { options: string[]; value: string; onChange: (v: string) => void }) {
   return (
