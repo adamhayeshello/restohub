@@ -6,7 +6,7 @@ import { Page, card, Pill, Pills, Empty } from "@/components/ui";
 import CountUp from "@/components/reactbits/CountUp";
 import SpotlightCard from "@/components/reactbits/SpotlightCard";
 import AnimatedList, { AnimatedItem } from "@/components/reactbits/AnimatedList";
-import FloorPlan from "@/components/floor";
+import TablesSection from "@/components/tables-section";
 import { fmtPKR } from "@/lib/utils";
 import { useMemo, useState } from "react";
 import Link from "next/link";
@@ -118,8 +118,7 @@ function Dashboard() {
               </AnimatedItem>
             ))}</AnimatedList>
           )}
-          <h2 className="mb-3 mt-6 font-bold">Tables &amp; Floor</h2>
-          <FloorPlan tables={data?.tables || []} orders={orders} />
+          <TablesSection />
         </div>
         <div className="space-y-4">
           <div className={`${card} p-5`}>

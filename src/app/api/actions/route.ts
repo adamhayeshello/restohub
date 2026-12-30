@@ -210,14 +210,14 @@ async function handlePost(body: any) {
         return NextResponse.json({ ok: true });
       }
       case "saveTable": {
-        if (!need("tables")) return err("Not allowed.", 403);
+        if (!need("tables") && !need("dashboard")) return err("Not allowed.", 403);
         const p = z.object({ id: z.string().optional(), name: z.string().min(1), seats: z.number().int().min(1), zone: z.string().default("Main Hall") }).parse(payload);
         const t = p.id ? await db.diningTable.update({ where: { id: p.id }, data: { name: p.name, seats: p.seats, zone: p.zone } })
           : await db.diningTable.create({ data: { restaurantId: RID, name: p.name, seats: p.seats, zone: p.zone, posX: 10 + Math.random() * 75, posY: 10 + Math.random() * 75 } });
         return NextResponse.json({ ok: true, id: t.id });
       }
       case "setTableStatus": {
-        if (!need("tables")) return err("Not allowed.", 403);
+        if (!need("tables") && !need("dashboard")) return err("Not allowed.", 403);
         const p = z.object({ id: z.string(), status: z.enum(["AVAILABLE", "OCCUPIED", "RESERVED", "CLEANING"]) }).parse(payload);
         const table = await db.diningTable.findUnique({ where: { id: p.id } });
         if (!table) return err("Table not found.", 404);
@@ -229,7 +229,7 @@ async function handlePost(body: any) {
         return NextResponse.json({ ok: true });
       }
       case "mergeTables": {
-        if (!need("tables")) return err("Not allowed.", 403);
+        if (!need("tables") && !need("dashboard")) return err("Not allowed.", 403);
         await db.diningTable.update({ where: { id: payload.id }, data: { mergedWithId: payload.mergedWithId || null } });
         return NextResponse.json({ ok: true });
       }

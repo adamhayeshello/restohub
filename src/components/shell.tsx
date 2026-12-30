@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, ReactNode } from "react";
-import { LayoutDashboard, MonitorSmartphone, ReceiptText, ChefHat, BookOpen, LayoutGrid, Users, Boxes, UserCog, CreditCard, BarChart3, Bell, Settings, Menu, X, Search, Moon, Sun, LogOut, UtensilsCrossed } from "lucide-react";
+import { LayoutDashboard, MonitorSmartphone, ReceiptText, ChefHat, BookOpen, Users, Boxes, UserCog, CreditCard, BarChart3, Bell, Settings, Menu, X, Search, Moon, Sun, LogOut, UtensilsCrossed } from "lucide-react";
 import { useApp, clearAppCache } from "@/lib/client";
 import { Loading } from "./ui";
 
@@ -12,7 +12,6 @@ export const NAV = [
   { key: "orders", label: "Orders", href: "/admin/orders", icon: ReceiptText },
   { key: "kitchen", label: "Kitchen Display", href: "/admin/kitchen", icon: ChefHat },
   { key: "menu", label: "Menu", href: "/admin/menu", icon: BookOpen },
-  { key: "tables", label: "Tables & Floor", href: "/admin/tables", icon: LayoutGrid },
   { key: "customers", label: "Customers", href: "/admin/customers", icon: Users },
   { key: "inventory", label: "Inventory", href: "/admin/inventory", icon: Boxes },
   { key: "staff", label: "Staff", href: "/admin/staff", icon: UserCog },

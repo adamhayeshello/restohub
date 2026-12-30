@@ -108,7 +108,7 @@ function Notifications() {
             {rel.order && <Link href="/admin/orders" className={btnPrimary} onClick={() => setSelected(null)}>Open order</Link>}
             {selected.type === "STOCK" && <Link href="/admin/inventory" className={btnPrimary} onClick={() => setSelected(null)}>Open inventory</Link>}
             {selected.type === "PAYMENT" && !rel.order && <Link href="/admin/payments" className={btnPrimary} onClick={() => setSelected(null)}>Open payments</Link>}
-            {selected.type === "TABLE" && !rel.order && <Link href="/admin/tables" className={btnPrimary} onClick={() => setSelected(null)}>Open tables</Link>}
+            {selected.type === "TABLE" && !rel.order && <Link href="/admin#tables" className={btnPrimary} onClick={() => setSelected(null)}>Open tables</Link>}
             <button className={btnGhost} onClick={() => setSelected(null)}>Close</button>
           </div>
         </Modal>

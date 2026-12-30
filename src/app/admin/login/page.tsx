@@ -18,7 +18,7 @@ export default function LoginPage() {
     const t = await r.text().catch(() => ""); let j: any = {}; try { j = t ? JSON.parse(t) : {}; } catch { j = {}; }
     if (!r.ok) { setError(j.error || "Login failed"); return; }
     const mods: string[] = j.user?.permissions?.modules || [];
-    const first = ["dashboard","pos","orders","kitchen","menu","tables","customers","inventory","staff","payments","reports","notifications","settings"].find(m => mods.includes(m));
+    const first = ["dashboard","pos","orders","kitchen","menu","customers","inventory","staff","payments","reports","notifications","settings"].find(m => mods.includes(m));
     router.replace(!first || first === "dashboard" ? "/admin" : "/admin/" + first);
   };
   return (

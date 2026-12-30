@@ -5,7 +5,7 @@ export const MODULES = [
   { key: "orders", label: "Orders" },
   { key: "kitchen", label: "Kitchen Display" },
   { key: "menu", label: "Menu" },
-  { key: "tables", label: "Tables & Floor" },
+  { key: "tables", label: "Tables & Floor (in Dashboard)" },
   { key: "customers", label: "Customers" },
   { key: "inventory", label: "Inventory" },
   { key: "staff", label: "Staff" },
