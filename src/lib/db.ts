@@ -34,6 +34,16 @@ let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let saveWaiters: (() => void)[] = [];
 let saving: Promise<void> | null = null;
 let etag: string | null = null;
+let txActive = false;
+// Blob get() returns the raw HTTP ETag header (quoted, sometimes weak:
+// W/"abc"), while put({ifMatch}) expects the API etag value (abc).
+// Passing the header verbatim made EVERY conditional write fail live with
+// "Precondition failed: ETag mismatch" (local filesystem path never hit it).
+const normEtag = (e: any): string | null => {
+  if (!e) return null;
+  const v = String(e).trim().replace(/^W\//i, "").replace(/^"|"$/g, "");
+  return v || null;
+};
 const txContext = new AsyncLocalStorage<boolean>();
 let txQueue: Promise<unknown> = Promise.resolve();
 
@@ -50,7 +60,7 @@ async function loadFresh(): Promise<Store> {
       const res: any = await get(BLOB_PATH, { access: "private", useCache: false });
       if (res?.stream) {
         const text = await new Response(res.stream).text();
-        if (text) { etag = res.blob?.etag || null; return normalize(JSON.parse(text)); }
+        if (text) { etag = normEtag(res.blob?.etag); return normalize(JSON.parse(text)); }
       }
     } catch { /* first run: fall through to seed */ }
     const seeded = normalize({} as Store);
@@ -67,7 +77,7 @@ async function load(): Promise<Store> {
   // without dedupe each one started its own fresh Blob read (stampede),
   // churning the global store/etag and starving the mutation queue.
   // Mutations are unaffected — withBatch always starts from loadFresh().
-  if (store && (dirty || txContext.getStore() || Date.now() - loadedAt < 2000)) return store;
+  if (store && (dirty || txActive || txContext.getStore() || Date.now() - loadedAt < 2000)) return store;
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
     store = await loadFresh();
@@ -76,12 +86,12 @@ async function load(): Promise<Store> {
   })().finally(() => { loadPromise = null; });
   return loadPromise;
 }
-async function persistNow(): Promise<void> {
+async function persistNow(force = false): Promise<void> {
   if (!store) return;
   const snapshot = JSON.stringify(store);
   if (useBlob()) {
-    const res: any = await put(BLOB_PATH, snapshot, { access: "private", allowOverwrite: true, contentType: "application/json", cacheControlMaxAge: 0, ...(etag ? { ifMatch: etag } : {}) });
-    etag = res?.etag || etag;
+    const res: any = await put(BLOB_PATH, snapshot, { access: "private", allowOverwrite: true, contentType: "application/json", cacheControlMaxAge: 0, ...(!force && etag ? { ifMatch: etag } : {}) });
+    etag = normEtag(res?.etag) || etag;
   } else {
     fs.mkdirSync(path.dirname(FILE), { recursive: true });
     const tmp = FILE + ".tmp";
@@ -101,24 +111,27 @@ let batchDepth = 0;
 export async function withBatch<T>(fn: () => Promise<T>): Promise<T> {
   if (txContext.getStore()) { batchDepth++; try { return await fn(); } finally { batchDepth--; } }
   const run = async (): Promise<T> => txContext.run(true, async () => {
-    for (let attempt = 0; attempt < 12; attempt++) {
+    txActive = true;
+    try {
+    for (let attempt = 0; attempt < 13; attempt++) {
       store = await loadFresh(); loadedAt = Date.now(); dirty = false;
       batchDepth = 1;
       try {
         const result = await fn();
         batchDepth = 0;
-        if (dirty) await persistNow();
+        if (dirty) await persistNow(attempt === 12); // last resort: never lose an order to a conflict loop
         return result;
       } catch (e: any) {
         batchDepth = 0;
         const conflict = e?.name === "BlobPreconditionFailedError" || /precondition|etag/i.test(String(e?.message || e));
         dirty = false;
-        if (conflict && attempt < 11) { await new Promise(r => setTimeout(r, 40 + attempt * 60)); continue; }
+        if (conflict && attempt < 12) { await new Promise(r => setTimeout(r, 40 + attempt * 60)); continue; }
         store = await loadFresh().catch(() => store); loadedAt = Date.now();
         throw e;
       }
     }
     throw new Error("Database busy — please retry.");
+    } finally { txActive = false; }
   });
   const result = txQueue.then(run, run);
   txQueue = result.catch(() => undefined);

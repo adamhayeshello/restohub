@@ -165,7 +165,7 @@ async function handleEditOrder(body: any) {
 export async function POST(req: NextRequest) {
   const body = await req.json().catch(() => ({}));
   try { return await withBatch(() => handlePost(body)); }
-  catch (e) { console.error("public POST failed", e); return NextResponse.json({ error: "Order could not be placed — please try again." }, { status: 500 }); }
+  catch (e) { console.error("public POST failed", e); return NextResponse.json({ error: "Order could not be placed — please try again.", code: /precondition|etag/i.test(String((e as any)?.message || e)) ? "DB_CONFLICT" : "SERVER_ERROR" }, { status: 500 }); }
 }
 async function handlePost(body: any) {
   await ensureSeed();
