@@ -17,10 +17,13 @@ model Restaurant {
 }
 
 model Branch {
-  id           String @id @default(cuid())
+  id           String  @id @default(cuid())
   restaurantId String
   name         String
-  isMain       Boolean @default(true)
+  address      String?
+  phone        String?
+  isMain       Boolean @default(false)
+  isActive     Boolean @default(true)
 }
 
 model User {
@@ -65,6 +68,8 @@ model MenuItem {
   prepMinutes  Int                @default(10)
   isAvailable  Boolean            @default(true)
   isActive     Boolean            @default(true)
+  imageUrl     String? // uploaded photo (Blob) or external URL
+  branchId     String? // null = sold at all branches
   recipe       RecipeIngredient[]
 }
 
@@ -113,7 +118,9 @@ model Customer {
   phone        String?
   email        String?
   notes        String?
+  loyaltyPoints Int     @default(0)
   orders       Order[]
+  loyaltyEntries LoyaltyEntry[]
 }
 
 model Order {
@@ -121,7 +128,7 @@ model Order {
   restaurantId   String
   branchId       String?
   number         String
-  channel        String      @default("DINE_IN") // DINE_IN|TAKEAWAY
+  channel        String      @default("DINE_IN") // DINE_IN|TAKEAWAY|DELIVERY
   tableId        String?
   table          DiningTable? @relation(fields: [tableId], references: [id])
   customerId     String?
@@ -138,6 +145,19 @@ model Order {
   total          Float
   paidAmount     Float       @default(0)
   note           String?
+  deliveryAddress String?
+  deliveryCharge Float       @default(0)
+  deliveryStatus String? // PENDING|ASSIGNED|OUT_FOR_DELIVERY|DELIVERED
+  riderId        String?
+  riderName      String?
+  paymentMethod  String? // CASH|CARD|BANK|EASYPAISA|JAZZCASH (manual verification)
+  paymentReference String?
+  promoCode      String?
+  promoDiscount  Float       @default(0)
+  loyaltyPointsRedeemed Int  @default(0)
+  loyaltyDiscount Float      @default(0)
+  loyaltyPointsEarned Int    @default(0)
+  loyaltyEarnedAt DateTime?
   createdByName  String?
   cancelReason   String?
   createdAt      DateTime    @default(now())
@@ -172,7 +192,7 @@ model Payment {
   restaurantId String
   orderId      String
   order        Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  method       String // CASH|CARD|BANK|OTHER
+  method       String // CASH|CARD|BANK|EASYPAISA|JAZZCASH|OTHER
   amount       Float
   reference    String?
   isRefund     Boolean  @default(false)
@@ -202,6 +222,54 @@ model Setting {
   serviceChargeRate Float   @default(0)
   receiptFooter     String  @default("Thank you for dining with us!")
   orderPrefix       String  @default("RH")
+  deliveryCharge    Float   @default(150)
+  deliveryFreeAbove Float   @default(2000)
+  loyaltyPointsPer100 Float @default(1)
+  loyaltyPointValue Float   @default(1)
+  paymentMethods    Json? // { CASH: {enabled, details}, CARD: ..., BANK: ..., EASYPAISA: ..., JAZZCASH: ... }
+}
+
+model Reservation {
+  id           String   @id @default(cuid())
+  restaurantId String
+  branchId     String?
+  tableId      String
+  date         String // YYYY-MM-DD
+  time         String // HH:MM
+  durationMinutes Int   @default(90)
+  guests       Int
+  name         String
+  phone        String
+  note         String?
+  status       String   @default("BOOKED") // PENDING|BOOKED|SEATED|COMPLETED|CANCELLED|NO_SHOW
+  source       String   @default("ADMIN") // ADMIN|ONLINE
+  createdAt    DateTime @default(now())
+}
+
+model PromoCode {
+  id           String   @id @default(cuid())
+  restaurantId String
+  code         String
+  type         String   @default("PERCENT") // PERCENT|FIXED
+  value        Float
+  minOrder     Float    @default(0)
+  expiryDate   String? // YYYY-MM-DD
+  usageLimit   Int      @default(0) // 0 = unlimited
+  usedCount    Int      @default(0)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+}
+
+model LoyaltyEntry {
+  id           String   @id @default(cuid())
+  restaurantId String
+  customerId   String
+  customer     Customer @relation(fields: [customerId], references: [id])
+  orderId      String?
+  type         String // EARN|REDEEM|ADJUST|EARN_REVERSAL|REDEEM_REVERSAL
+  points       Int // signed
+  note         String?
+  createdAt    DateTime @default(now())
 }
 
 model ActivityLog {

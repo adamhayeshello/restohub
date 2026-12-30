@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 // Tables & Floor lives inside the Dashboard (no separate tab/page).
 // Compact: floor plan + cleaning chips + status popup on table tap.
-import { useApp } from "@/lib/client";
+import { useApp, inBranch } from "@/lib/client";
 import { Pill, Modal, input, label, btnPrimary, btnGhost } from "@/components/ui";
 import FloorPlan from "@/components/floor";
 import { OrderDetail } from "@/components/orderbits";
@@ -19,13 +19,22 @@ const STATUS_BUTTONS = [
 ];
 
 export default function TablesSection() {
-  const { data, act, toast } = useApp();
+  const { data, act, toast, branchId } = useApp();
   const [selected, setSelected] = useState<any>(null);
   const [order, setOrder] = useState<any>(null);
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState("");
   const [form, setForm] = useState({ name: "", seats: 4, zone: "Main Hall" });
-  const tables = data?.tables || [];
+  const mainId = (data?.branches || []).find((b: any) => b.isMain)?.id;
+  const today = new Date().toLocaleDateString("en-CA");
+  const todaysReservations = (data?.reservations || [])
+    .filter((r: any) => r.date === today && ["PENDING", "BOOKED", "SEATED"].includes(r.status) && inBranch(r, branchId, mainId))
+    .sort((a: any, b: any) => a.time.localeCompare(b.time));
+  const reservedTableIds = new Set(todaysReservations.filter((r: any) => r.status !== "SEATED").map((r: any) => r.tableId));
+  // Floor shows RESERVED when a reservation is due today (unless the
+  // table is actually busy/cleaning right now).
+  const tables = (data?.tables || []).filter((t: any) => inBranch(t, branchId, mainId))
+    .map((t: any) => reservedTableIds.has(t.id) && t.status === "AVAILABLE" ? { ...t, status: "RESERVED", reservedToday: true } : t);
   const cleaning = tables.filter((t: any) => t.status === "CLEANING");
   const fresh = selected ? tables.find((t: any) => t.id === selected.id) : null;
   const openOrder = fresh ? (data?.orders || []).find((o: any) => o.tableId === fresh.id && ["CONFIRMED", "PREPARING", "READY", "SERVED"].includes(o.status)) : null;
@@ -47,6 +56,20 @@ export default function TablesSection() {
       </div>
       <FloorPlan tables={tables} orders={data?.orders || []} onSelect={setSelected} selectedId={fresh?.id} />
       <p className="mt-2 text-xs opacity-60">Tap any table — its status panel opens with Available / Busy / Reserved / Cleaning.</p>
+      {todaysReservations.length > 0 && (
+        <div className="mt-3 rounded-2xl border border-blue-200 bg-blue-50 dark:border-blue-500/30 dark:bg-blue-500/10 p-3">
+          <p className="text-xs font-extrabold uppercase tracking-wide text-blue-800 dark:text-blue-200">Today&apos;s reservations</p>
+          <div className="mt-1.5 space-y-1">
+            {todaysReservations.map((r: any) => (
+              <p key={r.id} className="flex flex-wrap items-center gap-2 text-sm">
+                <b>{r.time}</b><span>Table {(data?.tables || []).find((t: any) => t.id === r.tableId)?.name || "—"} · {r.name} · {r.guests} guests</span>
+                <Pill value={r.status} />
+              </p>
+            ))}
+          </div>
+          <Link href="/admin/reservations" className="mt-2 inline-block text-xs font-bold text-blue-700 dark:text-blue-300">Open Reservations →</Link>
+        </div>
+      )}
       {cleaning.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <span className="text-xs font-bold uppercase tracking-wide opacity-60">Cleaning:</span>

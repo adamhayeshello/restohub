@@ -5,10 +5,23 @@ body { font-family: var(--font-geist-sans), system-ui, sans-serif; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+/* 80mm thermal printer: receipt + kitchen ticket share #receipt.
+   Page is exactly 80mm wide, no margins; content padded for the
+   printable area (~72mm on most 80mm printers). */
+@page { size: 80mm auto; margin: 0; }
 @media print {
   body * { visibility: hidden; }
   #receipt, #receipt * { visibility: visible; }
-  #receipt { position: absolute; inset: 0 auto auto 0; width: 320px; }
+  #receipt {
+    position: absolute; inset: 0 auto auto 0;
+    width: 80mm; max-width: 80mm; box-sizing: border-box;
+    padding: 4mm 4mm 8mm; border: none !important; border-radius: 0 !important;
+    background: #fff !important; color: #000 !important;
+    font-family: ui-monospace, "Courier New", monospace;
+    font-size: 12px; line-height: 1.45;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact;
+  }
+  #receipt * { color: #000 !important; }
 }
 @keyframes fadeSlide { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: translateX(0); } }
 

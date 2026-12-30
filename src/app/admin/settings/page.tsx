@@ -2,7 +2,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { useApp } from "@/lib/client";
-import { Page, card, input, label, btnPrimary, btnGhost } from "@/components/ui";
+import { Page, card, input, label, btnPrimary, btnGhost, Pill, Confirm } from "@/components/ui";
+import { PAYMENT_METHODS, normalizePaymentMethods } from "@/lib/features";
 import { useEffect, useState } from "react";
 import QRCode from "qrcode";
 
@@ -12,6 +13,9 @@ function Settings() {
   const [busy, setBusy] = useState(false);
   const [qr, setQr] = useState("");
   const [importBusy, setImportBusy] = useState(false);
+  const [branchForm, setBranchForm] = useState<any>(null);
+  const [branchBusy, setBranchBusy] = useState(false);
+  const [deletingBranch, setDeletingBranch] = useState<any>(null);
   const isSuper = !!data?.user?.isSuperAdmin;
   const audit = data?.activity || [];
   const exportBackup = async () => {
@@ -41,7 +45,7 @@ function Settings() {
     } catch (e) { toast(e instanceof Error ? e.message : "Restore failed", false); }
     finally { setImportBusy(false); }
   };
-  useEffect(() => { if (data?.setting && !f) setF({ ...data.setting }); }, [data, f]);
+  useEffect(() => { if (data?.setting && !f) setF({ ...data.setting, paymentMethods: normalizePaymentMethods(data.setting.paymentMethods) }); }, [data, f]);
   useEffect(() => { QRCode.toDataURL(window.location.origin + "/", { width: 180 }).then(setQr).catch(() => {}); }, [data]);
   if (!f) return <Page title="Settings"><div className="h-64 animate-pulse rounded-2xl bg-amber-900/10" /></Page>;
   const set = (k: string, v: any) => setF((s: any) => ({ ...s, [k]: v }));
@@ -65,12 +69,19 @@ function Settings() {
                 <option value="WARN">Warn only — order still placed, staff notified</option>
                 <option value="BLOCK">Block the order until stock is added</option>
               </select></div>
+            <div><label className={label}>Delivery Charge (flat)</label><input type="number" min={0} value={f.deliveryCharge ?? 150} onChange={e => set("deliveryCharge", Number(e.target.value))} className={input} /></div>
+            <div><label className={label}>Free Delivery Above (0 = never)</label><input type="number" min={0} value={f.deliveryFreeAbove ?? 2000} onChange={e => set("deliveryFreeAbove", Number(e.target.value))} className={input} /></div>
+            <div><label className={label}>Loyalty Points per Rs. 100 Paid</label><input type="number" min={0} value={f.loyaltyPointsPer100 ?? 1} onChange={e => set("loyaltyPointsPer100", Number(e.target.value))} className={input} /></div>
+            <div><label className={label}>Value of 1 Point (discount)</label><input type="number" min={0} value={f.loyaltyPointValue ?? 1} onChange={e => set("loyaltyPointValue", Number(e.target.value))} className={input} /></div>
             <label className="flex items-center gap-3 rounded-2xl bg-amber-50 dark:bg-white/5 p-4 text-sm font-semibold">
               <input type="checkbox" checked={dark} onChange={e => setDark(e.target.checked)} className="h-5 w-5 accent-amber-600" /> Dark Mode</label>
           </div>
           <button disabled={busy} className={`${btnPrimary} mt-5`} onClick={async () => {
             setBusy(true);
-            try { await act("saveSettings", { restaurantName: f.restaurantName, currency: f.currency, taxEnabled: f.taxEnabled, taxRate: f.taxRate, serviceChargeRate: f.serviceChargeRate, receiptFooter: f.receiptFooter, orderPrefix: f.orderPrefix, stockPolicy: f.stockPolicy || "WARN" }); toast("Settings saved"); }
+            try { await act("saveSettings", { restaurantName: f.restaurantName, currency: f.currency, taxEnabled: f.taxEnabled, taxRate: f.taxRate, serviceChargeRate: f.serviceChargeRate, receiptFooter: f.receiptFooter, orderPrefix: f.orderPrefix, stockPolicy: f.stockPolicy || "WARN",
+              deliveryCharge: f.deliveryCharge ?? 150, deliveryFreeAbove: f.deliveryFreeAbove ?? 2000,
+              loyaltyPointsPer100: f.loyaltyPointsPer100 ?? 1, loyaltyPointValue: f.loyaltyPointValue ?? 1,
+              paymentMethods: f.paymentMethods }); toast("Settings saved"); }
             catch {} finally { setBusy(false); }
           }}>{busy ? "Saving…" : "Save Settings"}</button>
           <p className="mt-4 text-xs opacity-60">Order numbers look like {f.orderPrefix}-1001 · Tax default is OFF; turn it on here when needed.</p>
@@ -83,6 +94,74 @@ function Settings() {
           <a href="/" target="_blank" className="mt-1 inline-block text-sm font-semibold text-amber-700 dark:text-amber-300">Open order page →</a>
         </div>
       </div>
+      <div className={`${card} mt-4 p-6`}>
+        <h2 className="font-bold">Payment Methods</h2>
+        <p className="mt-1 text-sm opacity-70">Shown to customers on the order page and at POS. This is manual verification — there is no payment gateway and no card numbers are stored. Customers pay to your account and staff confirm in Payments with the transaction ID.</p>
+        <div className="mt-4 space-y-3">
+          {PAYMENT_METHODS.map(m => {
+            const cfg = f.paymentMethods?.[m.key] || { enabled: true, details: "" };
+            const setMethod = (patch: any) => set("paymentMethods", { ...f.paymentMethods, [m.key]: { ...cfg, ...patch } });
+            return (
+              <div key={m.key} className="flex flex-wrap items-center gap-3 rounded-2xl bg-amber-50 dark:bg-white/5 p-3">
+                <label className="flex min-w-[150px] items-center gap-2 text-sm font-semibold">
+                  <input type="checkbox" checked={cfg.enabled} onChange={e => setMethod({ enabled: e.target.checked })} className="h-5 w-5 accent-amber-600" />
+                  {m.label}
+                </label>
+                <input value={cfg.details} disabled={!cfg.enabled} onChange={e => setMethod({ details: e.target.value })}
+                  placeholder={m.key === "CASH" ? "e.g. Pay at counter / on delivery" : m.key === "CARD" ? "e.g. Card machine at counter" : "Account title / number shown to customer"}
+                  className={`${input} min-w-[220px] flex-1`} />
+              </div>
+            );
+          })}
+        </div>
+        <button disabled={busy} className={`${btnPrimary} mt-4`} onClick={async () => {
+          setBusy(true);
+          try { await act("saveSettings", { restaurantName: f.restaurantName, currency: f.currency, taxEnabled: f.taxEnabled, taxRate: f.taxRate, serviceChargeRate: f.serviceChargeRate, receiptFooter: f.receiptFooter, orderPrefix: f.orderPrefix, stockPolicy: f.stockPolicy || "WARN",
+            deliveryCharge: f.deliveryCharge ?? 150, deliveryFreeAbove: f.deliveryFreeAbove ?? 2000,
+            loyaltyPointsPer100: f.loyaltyPointsPer100 ?? 1, loyaltyPointValue: f.loyaltyPointValue ?? 1,
+            paymentMethods: f.paymentMethods }); toast("Payment methods saved"); }
+          catch {} finally { setBusy(false); }
+        }}>Save Payment Methods</button>
+      </div>
+      <div className={`${card} mt-4 p-6`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div><h2 className="font-bold">Branches</h2>
+          <p className="mt-1 text-sm opacity-70">Use the branch selector in the top bar to filter orders and tables. Existing data belongs to the Main Branch. Menu items can be assigned to one branch or all (Menu page); the public order page serves the Main Branch.</p></div>
+          <button className={btnPrimary} onClick={() => setBranchForm({ name: "", address: "", phone: "", isMain: false, isActive: true })}>Add Branch</button>
+        </div>
+        <div className="mt-4 space-y-2">
+          {(data?.branches || []).map((b: any) => (
+            <div key={b.id} className="flex flex-wrap items-center gap-3 rounded-2xl bg-amber-50 dark:bg-white/5 px-4 py-3 text-sm">
+              <div className="min-w-0 flex-1"><b>{b.name}</b>{b.isMain ? " · Main" : ""}
+                <span className="block text-xs opacity-60">{[b.address, b.phone].filter(Boolean).join(" · ") || "No address/phone"}</span></div>
+              <Pill value={b.isActive ? "ACTIVE" : "INACTIVE"} />
+              <button className={`${btnGhost} px-3 py-1.5 text-xs`} onClick={() => setBranchForm({ ...b })}>Edit</button>
+              {!b.isMain && <button className="rounded-xl border border-red-200 px-3 py-1.5 text-xs font-bold text-red-700" onClick={() => setDeletingBranch(b)}>Delete</button>}
+            </div>
+          ))}
+        </div>
+        {branchForm && (
+          <div className="mt-4 rounded-2xl border border-amber-900/10 dark:border-white/10 p-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div><label className={label}>Branch Name *</label><input value={branchForm.name} onChange={e => setBranchForm({ ...branchForm, name: e.target.value })} className={input} placeholder="e.g. DHA Branch" /></div>
+              <div><label className={label}>Phone</label><input value={branchForm.phone || ""} onChange={e => setBranchForm({ ...branchForm, phone: e.target.value })} className={input} /></div>
+              <div className="sm:col-span-2"><label className={label}>Address</label><input value={branchForm.address || ""} onChange={e => setBranchForm({ ...branchForm, address: e.target.value })} className={input} /></div>
+              <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={!!branchForm.isMain} onChange={e => setBranchForm({ ...branchForm, isMain: e.target.checked })} className="h-4 w-4 accent-amber-600" /> Main branch (public order page)</label>
+              <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={branchForm.isActive !== false} onChange={e => setBranchForm({ ...branchForm, isActive: e.target.checked })} className="h-4 w-4 accent-amber-600" /> Active</label>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button className={btnGhost} onClick={() => setBranchForm(null)}>Cancel</button>
+              <button disabled={branchBusy || !branchForm.name.trim()} className={btnPrimary} onClick={async () => {
+                setBranchBusy(true);
+                try { await act("saveBranch", branchForm); toast("Branch saved"); setBranchForm(null); }
+                catch {} finally { setBranchBusy(false); }
+              }}>{branchBusy ? "Saving…" : "Save Branch"}</button>
+            </div>
+          </div>
+        )}
+      </div>
+      {deletingBranch && <Confirm title={"Delete " + deletingBranch.name + "?"} body="Only empty branches (no tables, no orders) can be deleted. Otherwise deactivate the branch instead." confirmLabel="Delete Branch"
+        onCancel={() => setDeletingBranch(null)} onConfirm={async () => { await act("deleteBranch", { id: deletingBranch.id }); toast("Branch deleted"); setDeletingBranch(null); }} />}
       {isSuper && (
         <div className={`${card} mt-4 p-6`}>
           <h2 className="font-bold">Backup &amp; Restore</h2>

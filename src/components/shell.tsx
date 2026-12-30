@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, ReactNode } from "react";
-import { LayoutDashboard, MonitorSmartphone, ReceiptText, ChefHat, BookOpen, Users, Boxes, UserCog, CreditCard, Banknote, Receipt, Truck, BarChart3, Bell, Settings, Menu, X, Search, Moon, Sun, LogOut, UtensilsCrossed } from "lucide-react";
+import { LayoutDashboard, MonitorSmartphone, ReceiptText, ChefHat, BookOpen, Users, Boxes, UserCog, CreditCard, Banknote, Receipt, Truck, BarChart3, Bell, Settings, Menu, X, Search, Moon, Sun, LogOut, UtensilsCrossed, CalendarCheck, Bike, TicketPercent, Building2 } from "lucide-react";
 import { useApp, clearAppCache } from "@/lib/client";
 import { Loading } from "./ui";
 
@@ -19,13 +19,16 @@ export const NAV = [
   { key: "cash", label: "Cash Register", href: "/admin/cash", icon: Banknote },
   { key: "expenses", label: "Expenses", href: "/admin/expenses", icon: Receipt },
   { key: "purchases", label: "Purchases", href: "/admin/purchases", icon: Truck },
+  { key: "reservations", label: "Reservations", href: "/admin/reservations", icon: CalendarCheck },
+  { key: "delivery", label: "Delivery", href: "/admin/delivery", icon: Bike },
+  { key: "offers", label: "Loyalty & Offers", href: "/admin/offers", icon: TicketPercent },
   { key: "reports", label: "Reports", href: "/admin/reports", icon: BarChart3 },
   { key: "notifications", label: "Notifications", href: "/admin/notifications", icon: Bell },
   { key: "settings", label: "Settings", href: "/admin/settings", icon: Settings },
 ];
 
 export default function Shell({ children }: { children: ReactNode }) {
-  const { data, loading, error, refresh, dark, setDark } = useApp();
+  const { data, loading, error, refresh, dark, setDark, branchId, setBranchId } = useApp();
   const pathname = usePathname();
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -97,6 +100,18 @@ export default function Shell({ children }: { children: ReactNode }) {
               </div>
             )}
           </div>
+          {(data?.branches || []).length > 0 && (
+            <label className="flex items-center gap-1.5 rounded-full border border-amber-900/15 dark:border-white/15 bg-white dark:bg-white/10 px-2.5 py-1.5 text-xs font-semibold">
+              <Building2 size={14} className="opacity-60" />
+              <select value={branchId} onChange={e => setBranchId(e.target.value)} aria-label="Branch"
+                className="max-w-[130px] bg-transparent outline-none">
+                <option value="ALL">All Branches</option>
+                {(data.branches || []).filter((b: any) => b.isActive).map((b: any) => (
+                  <option key={b.id} value={b.id}>{b.name}{b.isMain ? " (Main)" : ""}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <button onClick={() => setDark(!dark)} className="rounded-full border border-amber-900/15 dark:border-white/15 p-2" aria-label="Toggle theme">{dark ? <Sun size={17} /> : <Moon size={17} />}</button>
           <Link href="/admin/notifications" className="relative rounded-full border border-amber-900/15 dark:border-white/15 p-2" aria-label="Notifications">
             <Bell size={17} />{unread > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 text-[10px] font-bold text-white">{unread}</span>}

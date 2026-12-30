@@ -5,7 +5,15 @@ import { setActiveCurrency } from "./currency";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type Data = any;
 type ActOpts = { optimistic?: (data: Data) => Data };
-type Ctx = { data: Data | null; loading: boolean; error: string; refresh: () => Promise<void>; act: (action: string, payload?: any, opts?: ActOpts) => Promise<any>; toast: (msg: string, ok?: boolean) => void; dark: boolean; setDark: (d: boolean) => void };
+type Ctx = { data: Data | null; loading: boolean; error: string; refresh: () => Promise<void>; act: (action: string, payload?: any, opts?: ActOpts) => Promise<any>; toast: (msg: string, ok?: boolean) => void; dark: boolean; setDark: (d: boolean) => void;
+  branchId: string; setBranchId: (id: string) => void };
+/* Branch selector helpers: "ALL" = every branch (viewing). Rows with no
+   branchId are legacy/main-branch rows. Menu items with no branchId are
+   sold at every branch. */
+export const inBranch = (row: any, branchId: string, mainId?: string | null) =>
+  branchId === "ALL" || !row?.branchId || row.branchId === branchId || (!row?.branchId && branchId === mainId);
+export const menuInBranch = (item: any, branchId: string) =>
+  branchId === "ALL" || !item?.branchId || item.branchId === branchId;
 const AppCtx = createContext<Ctx | null>(null);
 export const useApp = () => { const c = useContext(AppCtx); if (!c) throw new Error("useApp outside provider"); return c; };
 
@@ -22,6 +30,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(!cachedData);
   const [error, setError] = useState("");
   const [dark, setDarkState] = useState(false);
+  const [branchId, setBranchIdState] = useState<string>(() => {
+    try { return localStorage.getItem("rh-branch") || ""; } catch { return ""; }
+  });
+  const setBranchId = useCallback((id: string) => {
+    setBranchIdState(id);
+    try { localStorage.setItem("rh-branch", id); } catch { /* ignore */ }
+  }, []);
   const [toasts, setToasts] = useState<{ id: number; msg: string; ok: boolean }[]>([]);
   const inFlight = useRef(false);
   const epoch = useRef(0); // bumped by mutations so stale polls never overwrite optimistic UI
@@ -54,6 +69,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } finally { clearTimeout(timer); inFlight.current = false; setLoading(false); }
   }, [router]);
   useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => {
+    const branches = data?.branches || [];
+    if (!branches.length) return;
+    if (branchId === "ALL") return;
+    if (!branches.some((b: any) => b.id === branchId && b.isActive)) {
+      const main = branches.find((b: any) => b.isMain) || branches[0];
+      if (main) setBranchId(main.id);
+    }
+  }, [data, branchId, setBranchId]);
   // Live updates: online orders / kitchen changes appear without manual refresh.
   useEffect(() => { const t = setInterval(() => { if (!document.hidden) refresh(); }, 9000); return () => clearInterval(t); }, [refresh]);
   const act = useCallback(async (action: string, payload: any = {}, opts?: ActOpts) => {
@@ -79,7 +103,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [refresh, toast]);
   return (
-    <AppCtx.Provider value={{ data, loading, error, refresh, act, toast, dark, setDark }}>
+    <AppCtx.Provider value={{ data, loading, error, refresh, act, toast, dark, setDark, branchId, setBranchId }}>
       {children}
       <div className="fixed bottom-4 right-4 z-[100] flex flex-col gap-2 max-w-[90vw]">
         {toasts.map(t => (

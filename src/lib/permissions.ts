@@ -13,6 +13,9 @@ export const MODULES = [
   { key: "cash", label: "Cash Register & Shifts" },
   { key: "expenses", label: "Expenses" },
   { key: "purchases", label: "Purchases & Suppliers" },
+  { key: "reservations", label: "Reservations" },
+  { key: "delivery", label: "Delivery" },
+  { key: "offers", label: "Loyalty & Offers" },
   { key: "reports", label: "Reports" },
   { key: "notifications", label: "Notifications" },
   { key: "settings", label: "Settings" },
@@ -35,10 +38,10 @@ export const SYSTEM_ROLES: { key: string; name: string; description: string; per
     permissions: ALL_PERMISSIONS },
   { key: "ADMIN", name: "Admin / Manager", description: "Runs the restaurant day to day. Cannot manage roles.",
     permissions: { modules: [...MODULE_KEYS], actions: [...ACTION_KEYS] } },
-  { key: "CASHIER", name: "Cashier", description: "POS, orders, tables, customers, payments, cash register and expenses (approval needed).",
-    permissions: { modules: ["dashboard", "pos", "orders", "tables", "customers", "payments", "cash", "expenses", "notifications"], actions: ["discount"] } },
-  { key: "KITCHEN", name: "Kitchen", description: "Kitchen display and order progress only.",
-    permissions: { modules: ["kitchen", "orders", "notifications"], actions: [] } },
+  { key: "CASHIER", name: "Cashier", description: "POS, orders, tables, customers, payments, cash register, expenses (approval needed), reservations, delivery and offers.",
+    permissions: { modules: ["dashboard", "pos", "orders", "tables", "customers", "payments", "cash", "expenses", "reservations", "delivery", "offers", "notifications"], actions: ["discount"] } },
+  { key: "KITCHEN", name: "Kitchen", description: "Kitchen display, order progress and delivery status.",
+    permissions: { modules: ["kitchen", "orders", "delivery", "notifications"], actions: [] } },
 ];
 // Legacy user.role values -> system role key (migration mapping).
 export const LEGACY_ROLE_MAP: Record<string, string> = {

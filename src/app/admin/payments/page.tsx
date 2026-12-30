@@ -5,6 +5,7 @@ import { useApp } from "@/lib/client";
 import { Page, card, Pill, Pills, Empty } from "@/components/ui";
 import { OrderDetail } from "@/components/orderbits";
 import { fmtPKR, moneySymbol } from "@/lib/utils";
+import { paymentLabel } from "@/lib/features";
 import { useState } from "react";
 import CountUp from "@/components/reactbits/CountUp";
 
@@ -12,7 +13,8 @@ function Payments() {
   const { data } = useApp();
   const [method, setMethod] = useState("All");
   const [selected, setSelected] = useState<any>(null);
-  const payments = (data?.payments || []).filter((p: any) => method === "All" || p.method === method.toUpperCase().replace(" ", ""));
+  const methodKey: Record<string, string> = { Cash: "CASH", Card: "CARD", Bank: "BANK", Easypaisa: "EASYPAISA", JazzCash: "JAZZCASH", Other: "OTHER" };
+  const payments = (data?.payments || []).filter((p: any) => method === "All" || p.method === methodKey[method]);
   const today = new Date().toDateString();
   const agg: any = data?.aggregates?.dashboard;
   const collectedToday = agg ? agg.collectedToday : (data?.payments || []).filter((p: any) => new Date(p.createdAt).toDateString() === today).reduce((s: number, p: any) => s + (p.isRefund ? -p.amount : p.amount), 0);
@@ -37,7 +39,7 @@ function Payments() {
           ))}</div>
         </div>
       )}
-      <div className="mt-4"><Pills options={["All", "Cash", "Card", "Bank", "Other"]} value={method} onChange={setMethod} /></div>
+      <div className="mt-4"><Pills options={["All", "Cash", "Card", "Bank", "Easypaisa", "JazzCash", "Other"]} value={method} onChange={setMethod} /></div>
       <div className={`${card} mt-3 overflow-x-auto`}>
         {payments.length === 0 ? <Empty title="No payments" body="Record a payment from an order to see it here." /> : (
           <table className="w-full min-w-[640px] text-sm">
@@ -45,7 +47,7 @@ function Payments() {
               <th className="px-4 py-3">Order</th><th className="px-4 py-3">Method</th><th className="px-4 py-3">Type</th><th className="px-4 py-3">Amount</th><th className="px-4 py-3">By</th><th className="px-4 py-3">When</th></tr></thead>
             <tbody>{payments.map((p: any) => (
               <tr key={p.id} className="border-b border-amber-900/5 dark:border-white/5">
-                <td className="px-4 py-3 font-semibold">{p.order?.number}</td><td className="px-4 py-3">{p.method}</td>
+                <td className="px-4 py-3 font-semibold">{p.order?.number}</td><td className="px-4 py-3">{paymentLabel(p.method)}{p.reference ? <span className="block text-xs opacity-60">ref {p.reference}</span> : null}</td>
                 <td className="px-4 py-3">{p.isRefund ? <span className="font-bold text-purple-700">Refund{p.reason ? " · " + p.reason : ""}</span> : "Payment"}</td>
                 <td className="px-4 py-3 font-bold">{p.isRefund ? "−" : ""}{fmtPKR(p.amount)}</td>
                 <td className="px-4 py-3 opacity-70">{p.createdByName || "—"}</td>

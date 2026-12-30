@@ -8,6 +8,43 @@ const rs = (n: number) => currencySymbol(activeCurrency) + Math.round(n).toLocal
 // Safe JSON: empty/non-JSON responses never surface raw parse errors
 async function safeJson(r: Response): Promise<any> { const t = await r.text().catch(() => ""); if (!t) return {}; try { return JSON.parse(t); } catch { return {}; } }
 
+const STR = {
+  en: {
+    orderOnline: "ORDER ONLINE", tagline: "Fresh from our kitchen — dine in, takeaway or delivery.",
+    search: "Search dishes…", all: "All", add: "Add +", yourOrder: "Your order",
+    cartEmpty: "Your cart is empty — add something delicious.", subtotal: "Subtotal", tax: "Tax",
+    service: "Service charge", deliveryCharge: "Delivery charge", free: "FREE", total: "Total",
+    dineIn: "Dine in", takeaway: "Takeaway", delivery: "Delivery",
+    name: "Your name", phone: "Phone number", selectTable: "Select your table",
+    address: "Delivery address", note: "Note (optional) — less spicy, extra cheese…",
+    placeOrder: "Place order", placing: "Placing order…",
+    recent: "Recent orders", open: "Open", close: "Close", active: "active",
+    yourOrderTag: "Your order", noActive: "{t.noActive}",
+    reserve: "Reserve a Table", payment: "Payment method", promo: "Promo code (optional)",
+    apply: "Apply", points: "Loyalty points", redeem: "Redeem points",
+    menuSetup: "Menu is being set up", noItems: "No items match your search.",
+    payNote: "Manual verification — pay to the account shown, staff confirm your payment. No card details are stored.",
+    txn: "Transaction ID (after paying)", discount: "Discount",
+  },
+  ur: {
+    orderOnline: "آن لائن آرڈر", tagline: "تازہ کھانا — یہاں کھائیں، لے جائیں یا ڈیلیوری منگوائیں۔",
+    search: "کھانا تلاش کریں…", all: "تمام", add: "شامل کریں +", yourOrder: "آپ کا آرڈر",
+    cartEmpty: "آپ کی ٹوکری خالی ہے — کچھ مزیدار شامل کریں۔", subtotal: "ذیلی کل", tax: "ٹیکس",
+    service: "سروس چارج", deliveryCharge: "ڈیلیوری چارج", free: "مفت", total: "کل رقم",
+    dineIn: "یہاں کھائیں", takeaway: "لے جائیں", delivery: "ڈیلیوری",
+    name: "آپ کا نام", phone: "فون نمبر", selectTable: "اپنی میز منتخب کریں",
+    address: "ڈیلیوری کا پتہ", note: "نوٹ (اختیاری) — کم مرچ، زیادہ چیز…",
+    placeOrder: "آرڈر کریں", placing: "آرڈر ہو رہا ہے…",
+    recent: "حالیہ آرڈرز", open: "کھولیں", close: "بند کریں", active: "فعال",
+    yourOrderTag: "آپ کا آرڈر", noActive: "ابھی کوئی فعال آرڈر نہیں۔",
+    reserve: "میز بک کریں", payment: "ادائیگی کا طریقہ", promo: "پرومو کوڈ (اختیاری)",
+    apply: "لگائیں", points: "لائلٹی پوائنٹس", redeem: "پوائنٹس استعمال کریں",
+    menuSetup: "مینو تیار ہو رہا ہے", noItems: "تلاش سے کوئی چیز نہیں ملی۔",
+    payNote: "دستی تصدیق — دکھائے گئے اکاؤنٹ میں ادائیگی کریں، عملہ تصدیق کرے گا۔ کارڈ کی تفصیل محفوظ نہیں ہوتی۔",
+    txn: "ٹرانزیکشن آئی ڈی (ادائیگی کے بعد)", discount: "رعایت",
+  },
+} as const;
+
 export default function OrderPage() {
   const [data, setData] = useState<any>(null);
   const [cat, setCat] = useState("All");
@@ -29,6 +66,19 @@ export default function OrderPage() {
   const [savingEdit, setSavingEdit] = useState(false);
   const [editError, setEditError] = useState("");
   const [, setTick] = useState(0);
+  const [lang, setLang] = useState<"en" | "ur">("en");
+  const t = STR[lang];
+  const [search, setSearch] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("CASH");
+  const [paymentReference, setPaymentReference] = useState("");
+  const [promoInput, setPromoInput] = useState("");
+  const [promo, setPromo] = useState<any>(null); // {code, discount} | {error}
+  const [pointsBalance, setPointsBalance] = useState<number | null>(null);
+  const [redeem, setRedeem] = useState(false);
+  const [reserveOpen, setReserveOpen] = useState(false);
+  const [reserve, setReserve] = useState({ name: "", phone: "", tableId: "", date: "", time: "19:00", guests: 2, note: "" });
+  const [reserveMsg, setReserveMsg] = useState("");
+  const [reserveBusy, setReserveBusy] = useState(false);
   useEffect(() => { const t = setInterval(() => setTick(x => x + 1), 30000); return () => clearInterval(t); }, []);
 
   const load = useCallback(async () => {
@@ -72,19 +122,33 @@ export default function OrderPage() {
   }, [placed?.orderId]);
 
   const items = useMemo(() => (data?.menuItems || []).filter((m: any) =>
-    cat === "All" || data.categories.find((c: any) => c.id === m.categoryId)?.name === cat), [data, cat]);
+    (cat === "All" || data.categories.find((c: any) => c.id === m.categoryId)?.name === cat) &&
+    (!search.trim() || m.name.toLowerCase().includes(search.trim().toLowerCase()) ||
+      (m.description || "").toLowerCase().includes(search.trim().toLowerCase()))), [data, cat, search]);
   const cartLines = Object.entries(cart).filter(([, q]) => q > 0)
     .map(([id, q]) => ({ item: data?.menuItems.find((m: any) => m.id === id), q })).filter(l => l.item);
   const subtotal = cartLines.reduce((s, l) => s + l.item.price * l.q, 0);
-  const taxAmount = Math.round(subtotal * (data?.taxRate || 0)) / 100;
-  const serviceCharge = Math.round(subtotal * (data?.serviceChargeRate || 0)) / 100;
-  const total = subtotal + taxAmount + serviceCharge;
+  const promoDiscountAmt = promo?.discount ? Math.min(subtotal, promo.discount) : 0;
+  const pointValue = data?.loyalty?.pointValue ?? 1;
+  const redeemPoints = redeem && pointsBalance ? pointsBalance : 0;
+  const loyaltyDiscountAmt = Math.min(Math.max(0, subtotal - promoDiscountAmt), redeemPoints * pointValue);
+  const discountAmt = Math.min(subtotal, promoDiscountAmt + loyaltyDiscountAmt);
+  const taxAmount = Math.round((subtotal - discountAmt) * (data?.taxRate || 0)) / 100;
+  const serviceCharge = Math.round((subtotal - discountAmt) * (data?.serviceChargeRate || 0)) / 100;
+  const deliveryChargeAmt = channel === "DELIVERY"
+    ? ((data?.deliveryFreeAbove > 0 && subtotal - discountAmt >= data.deliveryFreeAbove) ? 0 : (data?.deliveryCharge ?? 150))
+    : 0;
+  const total = subtotal - discountAmt + taxAmount + serviceCharge + deliveryChargeAmt;
+  const paymentMethods: any[] = data?.paymentMethods?.length ? data.paymentMethods : [{ key: "CASH", label: "Cash", details: "" }];
+  const selectedMethod = paymentMethods.find((m: any) => m.key === paymentMethod) || paymentMethods[0];
   const setQty = (id: string, q: number) => setCart(c => ({ ...c, [id]: Math.max(0, q) }));
 
   // Clear every customer field so a new order never shows the previous customer
   const resetForm = useCallback(() => {
     setCart({}); setName(""); setPhone(""); setTableId("");
     setAddress(""); setNote(""); setChannel("DINE_IN"); setError("");
+    setPaymentMethod("CASH"); setPaymentReference(""); setPromoInput(""); setPromo(null);
+    setPointsBalance(null); setRedeem(false);
   }, []);
 
   async function place() {
@@ -94,6 +158,8 @@ export default function OrderPage() {
       if (!orderKey) setOrderKey(key);
       const r = await fetch("/api/public", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ clientKey: key, name, phone, channel, tableId: tableId || null, address, note,
+          paymentMethod: selectedMethod?.key || "CASH", paymentReference: paymentReference.trim() || undefined,
+          promoCode: promo?.code || undefined, redeemPoints: redeem ? redeemPoints : 0,
           items: cartLines.map(l => ({ menuItemId: l.item.id, quantity: l.q })) }) });
       const j = await safeJson(r);
       if (!r.ok || !j.orderId) throw new Error(j.error || "Order could not be placed — please try again.");
@@ -146,35 +212,77 @@ export default function OrderPage() {
 
   if (!data) return <main className="min-h-screen grid place-items-center bg-[#faf6ef] text-[#3b2a1e]">Loading menu…</main>;
 
+  async function applyPromo() {
+    const code = promoInput.trim().toUpperCase();
+    if (!code) { setPromo(null); return; }
+    const r = await fetch(`/api/public?promo=${encodeURIComponent(code)}&subtotal=${subtotal}`, { cache: "no-store" });
+    const j = await safeJson(r);
+    if (!r.ok) setPromo({ error: j.error || "Promo code not valid." });
+    else setPromo({ code: j.code, discount: j.discount });
+  }
+  async function checkPoints() {
+    if (!phone.trim()) return;
+    const r = await fetch(`/api/public?pointsPhone=${encodeURIComponent(phone.trim())}`, { cache: "no-store" });
+    const j = await safeJson(r);
+    setPointsBalance(typeof j.points === "number" ? j.points : 0);
+  }
+  async function submitReservation() {
+    setReserveBusy(true); setReserveMsg("");
+    try {
+      const r = await fetch("/api/public", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "reserve", ...reserve, guests: Number(reserve.guests) }) });
+      const j = await safeJson(r);
+      if (!r.ok) throw new Error(j.error || "Reservation failed — please try again.");
+      setReserveMsg(`Request received — Table ${j.tableName}, ${j.date} at ${j.time}. Staff will confirm shortly.`);
+      setReserve({ name: "", phone: "", tableId: "", date: "", time: "19:00", guests: 2, note: "" });
+      load();
+    } catch (e) { setReserveMsg(e instanceof Error ? e.message : "Reservation failed"); }
+    finally { setReserveBusy(false); }
+  }
+
   const statusLabel: Record<string, string> = { CONFIRMED: "Order received — kitchen queue", PREPARING: "Being prepared in the kitchen", READY: "Ready! Please collect / it is on its way to your table", SERVED: "Served", COMPLETED: "Completed — thank you!", CANCELLED: "Cancelled" };
 
   return (
-    <main className="min-h-screen bg-[#faf6ef] text-[#3b2a1e]">
+    <main dir={lang === "ur" ? "rtl" : "ltr"} className="min-h-screen bg-[#faf6ef] text-[#3b2a1e]">
       <header className="bg-[#2b1d12] text-[#f5ead9]">
         <div className="max-w-6xl mx-auto px-4 py-10 text-center">
-          <p className="tracking-[0.35em] text-xs text-[#c9a86a]">ORDER ONLINE</p>
+          <p className="tracking-[0.35em] text-xs text-[#c9a86a]">{t.orderOnline}</p>
           <h1 className="font-serif text-4xl md:text-5xl mt-2">{data.restaurantName}</h1>
-          <p className="mt-2 text-sm opacity-80">Fresh from our kitchen — dine in, takeaway or delivery. Pay at the counter or on delivery.</p>
+          <p className="mt-2 text-sm opacity-80">{t.tagline}</p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            <button onClick={() => setLang(lang === "en" ? "ur" : "en")}
+              className="rounded-full border border-[#c9a86a] px-4 py-2 text-sm font-semibold hover:bg-white/10 transition">
+              {lang === "en" ? "اردو" : "English"}
+            </button>
+            <button onClick={() => { setReserveOpen(true); setReserveMsg(""); }}
+              className="rounded-full bg-[#c9a86a] text-[#2b1d12] px-4 py-2 text-sm font-semibold hover:bg-[#d8bc82] transition">
+              {t.reserve}
+            </button>
+          </div>
         </div>
       </header>
 
       <div className="max-w-[1600px] mx-auto px-4 pt-4 flex justify-end">
         <button onClick={() => setRecentOpen(v => !v)} aria-expanded={recentOpen}
           className="rounded-full bg-[#2b1d12] text-[#f5ead9] px-4 py-2 text-sm font-semibold shadow hover:bg-[#3b2a1e] transition">
-          📌 Recent orders ({recent.length}) {recentOpen ? "▸ Close" : "◂ Open"}
+          📌 {t.recent} ({recent.length}) {recentOpen ? "▸ " + t.close : "◂ " + t.open}
         </button>
       </div>
       <div className={`max-w-[1600px] mx-auto px-4 py-6 grid md:grid-cols-[minmax(0,1fr)_340px] gap-6 items-start ${recentOpen ? "xl:grid-cols-[minmax(0,1fr)_340px_320px]" : "xl:grid-cols-[minmax(0,1fr)_360px]"}`}>
         <section className="min-w-0">
+          <input value={search} onChange={e => setSearch(e.target.value)} placeholder={t.search} aria-label={t.search}
+            className="mb-3 w-full rounded-full border border-[#e3d5bd] bg-white px-5 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
           <div className="no-scrollbar flex gap-2 overflow-x-auto pb-2 -mx-1 px-1">
             {["All", ...data.categories.map((c: any) => c.name)].map((c: string) => (
               <button key={c} onClick={() => setCat(c)}
-                className={`shrink-0 rounded-full px-4 py-2 text-sm font-medium border ${cat === c ? "bg-[#2b1d12] text-[#f5ead9] border-[#2b1d12]" : "bg-white border-[#e3d5bd]"}`}>{c}</button>
+                className={`shrink-0 rounded-full px-4 py-2 text-sm font-medium border ${cat === c ? "bg-[#2b1d12] text-[#f5ead9] border-[#2b1d12]" : "bg-white border-[#e3d5bd]"}`}>{c === "All" ? t.all : c}</button>
             ))}
           </div>
           <div className="grid sm:grid-cols-2 min-[1500px]:grid-cols-3 gap-4 mt-4">
             {items.map((m: any) => (
-              <article key={m.id} className="bg-white rounded-2xl border border-[#e9dcc3] p-4 shadow-sm">
+              <article key={m.id} className="bg-white rounded-2xl border border-[#e9dcc3] shadow-sm overflow-hidden">
+                {m.imageUrl && /* eslint-disable-next-line @next/next/no-img-element */ <img src={m.imageUrl} alt={m.name} className="h-44 w-full object-cover" loading="lazy" />}
+                <div className="p-4">
                 <div className="flex justify-between gap-3">
                   <h2 className="font-serif text-lg leading-snug">{m.name}</h2>
                   <span className="font-semibold text-[#8a5a1e] whitespace-nowrap">{rs(m.price)}</span>
@@ -184,7 +292,7 @@ export default function OrderPage() {
                 <div className="mt-3 flex items-center justify-between">
                   <span className="text-xs text-[#8a7a5f]">{data.categories.find((c: any) => c.id === m.categoryId)?.name}</span>
                   {(cart[m.id] || 0) === 0 ? (
-                    <button onClick={() => setQty(m.id, 1)} className="rounded-full bg-[#8a5a1e] text-white px-4 py-2 text-sm font-medium">Add +</button>
+                    <button onClick={() => setQty(m.id, 1)} className="rounded-full bg-[#8a5a1e] text-white px-4 py-2 text-sm font-medium">{t.add}</button>
                   ) : (
                     <div className="flex items-center gap-2">
                       <button aria-label="Remove one" onClick={() => setQty(m.id, cart[m.id] - 1)} className="w-9 h-9 rounded-full border border-[#e3d5bd] bg-white text-lg">−</button>
@@ -193,10 +301,11 @@ export default function OrderPage() {
                     </div>
                   )}
                 </div>
+                </div>
               </article>
             ))}
           </div>
-          {items.length === 0 && <div className="text-center py-14"><p className="font-serif text-2xl">Menu is being set up</p><p className="mt-2 text-sm text-[#8a7a5f]">{(data.menuItems || []).length === 0 ? "No dishes are available yet — please check back soon." : "No items in this category right now."}</p></div>}
+          {items.length === 0 && <div className="text-center py-14"><p className="font-serif text-2xl">{t.menuSetup}</p><p className="mt-2 text-sm text-[#8a7a5f]">{(data.menuItems || []).length === 0 ? "No dishes are available yet — please check back soon." : search ? t.noItems : "No items in this category right now."}</p></div>}
         </section>
 
         <aside className="min-w-0 bg-white rounded-2xl border border-[#e9dcc3] p-5 shadow-sm md:sticky md:top-4">
@@ -212,43 +321,80 @@ export default function OrderPage() {
             </div>
           ) : (
             <div>
-              <h2 className="font-serif text-2xl">Your order</h2>
+              <h2 className="font-serif text-2xl">{t.yourOrder}</h2>
               {cartLines.length === 0
-                ? <p className="text-sm text-[#8a7a5f] mt-2">Your cart is empty — add something delicious.</p>
+                ? <p className="text-sm text-[#8a7a5f] mt-2">{t.cartEmpty}</p>
                 : <ul className="mt-3 space-y-2 text-sm">{cartLines.map(l => (
                     <li key={l.item.id} className="flex justify-between gap-2"><span className="min-w-0">{l.q} × {l.item.name}</span><span className="font-medium shrink-0 whitespace-nowrap">{rs(l.item.price * l.q)}</span></li>))}
                   </ul>}
               <div className="border-t border-dashed border-[#e3d5bd] mt-4 pt-3 space-y-1 text-sm">
-                <div className="flex justify-between"><span>Subtotal</span><span>{rs(subtotal)}</span></div>
-                {taxAmount > 0 && <div className="flex justify-between"><span>Tax ({data.taxRate}%)</span><span>{rs(taxAmount)}</span></div>}
-                {serviceCharge > 0 && <div className="flex justify-between"><span>Service charge ({data.serviceChargeRate}%)</span><span>{rs(serviceCharge)}</span></div>}
-                <div className="flex justify-between font-semibold text-base pt-1"><span>Total</span><span>{rs(total)}</span></div>
+                <div className="flex justify-between"><span>{t.subtotal}</span><span>{rs(subtotal)}</span></div>
+                {discountAmt > 0 && <div className="flex justify-between text-emerald-700"><span>{t.discount}{promo?.code ? ` (${promo.code})` : ""}{loyaltyDiscountAmt > 0 ? ` · ${t.points}` : ""}</span><span>−{rs(discountAmt)}</span></div>}
+                {taxAmount > 0 && <div className="flex justify-between"><span>{t.tax} ({data.taxRate}%)</span><span>{rs(taxAmount)}</span></div>}
+                {serviceCharge > 0 && <div className="flex justify-between"><span>{t.service} ({data.serviceChargeRate}%)</span><span>{rs(serviceCharge)}</span></div>}
+                {channel === "DELIVERY" && <div className="flex justify-between"><span>{t.deliveryCharge}{deliveryChargeAmt === 0 && subtotal > 0 ? ` (${t.free})` : data.deliveryFreeAbove > 0 ? ` · free above ${rs(data.deliveryFreeAbove)}` : ""}</span><span>{deliveryChargeAmt === 0 ? t.free : rs(deliveryChargeAmt)}</span></div>}
+                <div className="flex justify-between font-semibold text-base pt-1"><span>{t.total}</span><span>{rs(total)}</span></div>
               </div>
 
               <div className="grid grid-cols-3 gap-2 mt-5">
-                {[["DINE_IN", "Dine in"], ["TAKEAWAY", "Takeaway"], ["DELIVERY", "Delivery"]].map(([v, label]) => (
+                {[["DINE_IN", t.dineIn], ["TAKEAWAY", t.takeaway], ["DELIVERY", t.delivery]].map(([v, label]) => (
                   <button key={v} onClick={() => setChannel(v)}
                     className={`rounded-xl py-2.5 text-sm font-medium border ${channel === v ? "bg-[#2b1d12] text-[#f5ead9] border-[#2b1d12]" : "bg-white border-[#e3d5bd]"}`}>{label}</button>
                 ))}
               </div>
               <div className="space-y-3 mt-4">
-                <input autoComplete="off" value={name} onChange={e => setName(e.target.value)} placeholder="Your name" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
-                <input autoComplete="off" value={phone} onChange={e => setPhone(e.target.value)} placeholder="Phone number" inputMode="tel" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+                <input autoComplete="off" value={name} onChange={e => setName(e.target.value)} placeholder={t.name} className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+                <input autoComplete="off" value={phone} onChange={e => setPhone(e.target.value)} placeholder={t.phone} inputMode="tel" onBlur={checkPoints} className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
                 {channel === "DINE_IN" && (data.tables.length === 0 ? <p className="text-sm text-[#8a7a5f]">No tables set up yet — choose takeaway or delivery.</p> : (
                   <select value={tableId} onChange={e => setTableId(e.target.value)} className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm bg-white">
-                    <option value="">Select your table</option>
+                    <option value="">{t.selectTable}</option>
                     {data.tables.map((t: any) => <option key={t.id} value={t.id} disabled={t.status === "CLEANING" || t.status === "RESERVED"}>Table {t.name} · {t.zone} · {t.seats} seats · {t.status === "OCCUPIED" ? "BUSY — add order" : t.status.toLowerCase()}</option>)}
                   </select>))}
                 {channel === "DELIVERY" && (
-                  <input autoComplete="off" value={address} onChange={e => setAddress(e.target.value)} placeholder="Delivery address" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />)}
-                <input autoComplete="off" value={note} onChange={e => setNote(e.target.value)} placeholder="Note (optional) — less spicy, extra cheese…" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+                  <input autoComplete="off" value={address} onChange={e => setAddress(e.target.value)} placeholder={t.address} className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />)}
+                <input autoComplete="off" value={note} onChange={e => setNote(e.target.value)} placeholder={t.note} className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+              </div>
+              <div className="mt-4 space-y-3">
+                <div>
+                  <div className="flex gap-2">
+                    <input autoComplete="off" value={promoInput} onChange={e => { setPromoInput(e.target.value.toUpperCase()); setPromo(null); }}
+                      placeholder={t.promo} className="min-w-0 flex-1 rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+                    <button onClick={applyPromo} disabled={!promoInput.trim() || cartLines.length === 0}
+                      className="shrink-0 rounded-xl bg-[#2b1d12] text-[#f5ead9] px-4 text-sm font-semibold disabled:opacity-40">{t.apply}</button>
+                  </div>
+                  {promo?.error && <p className="mt-1 text-xs font-semibold text-red-700">{promo.error}</p>}
+                  {promo?.code && <p className="mt-1 text-xs font-semibold text-emerald-700">{promo.code}: −{rs(promoDiscountAmt)}</p>}
+                </div>
+                {pointsBalance !== null && pointsBalance > 0 && (
+                  <label className="flex items-center gap-2 rounded-xl bg-[#faf6ef] border border-[#e9dcc3] px-4 py-3 text-sm font-medium">
+                    <input type="checkbox" checked={redeem} onChange={e => setRedeem(e.target.checked)} className="h-4 w-4 accent-[#8a5a1e]" />
+                    {t.redeem}: {pointsBalance} {t.points} (−{rs(Math.min(Math.max(0, subtotal - promoDiscountAmt), pointsBalance * pointValue))})
+                  </label>
+                )}
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-[#8a7a5f] mb-2">{t.payment}</p>
+                  <div className="flex flex-wrap gap-2">
+                    {paymentMethods.map((m: any) => (
+                      <button key={m.key} onClick={() => setPaymentMethod(m.key)}
+                        className={`rounded-full px-3.5 py-2 text-sm font-medium border ${selectedMethod?.key === m.key ? "bg-[#2b1d12] text-[#f5ead9] border-[#2b1d12]" : "bg-white border-[#e3d5bd]"}`}>{m.label}</button>
+                    ))}
+                  </div>
+                  {selectedMethod?.details && (
+                    <p className="mt-2 rounded-xl bg-[#faf6ef] border border-[#e9dcc3] px-4 py-3 text-sm font-medium whitespace-pre-wrap">{selectedMethod.details}</p>
+                  )}
+                  {selectedMethod && !["CASH", "CARD"].includes(selectedMethod.key) && (
+                    <input autoComplete="off" value={paymentReference} onChange={e => setPaymentReference(e.target.value)}
+                      placeholder={t.txn} className="mt-2 w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+                  )}
+                  <p className="mt-2 text-xs text-[#8a7a5f]">{t.payNote}</p>
+                </div>
               </div>
               {error && <p className="mt-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-3">{error}</p>}
               <button disabled={placing || cartLines.length === 0} onClick={place}
                 className="mt-5 w-full rounded-full bg-[#8a5a1e] disabled:opacity-40 text-white py-3.5 font-semibold">
-                {placing ? "Placing order…" : `Place order · ${rs(total)}`}
+                {placing ? t.placing : `${t.placeOrder} · ${rs(total)}`}
               </button>
-              <p className="mt-3 text-xs text-center text-[#8a7a5f]">No online payment — pay at the counter or on delivery.</p>
+
             </div>
           )}
         </aside>
@@ -257,15 +403,15 @@ export default function OrderPage() {
           <div className="fixed inset-0 z-40 bg-black/40 xl:hidden" onClick={() => setRecentOpen(false)} />
           <aside className="fixed inset-y-0 right-0 z-50 w-[min(380px,92vw)] overflow-y-auto bg-white border-l border-[#e9dcc3] p-5 shadow-2xl xl:static xl:z-auto xl:w-auto xl:overflow-visible xl:rounded-2xl xl:border xl:shadow-sm xl:sticky xl:top-4 animate-[fadeSlide_.3s_ease]">
             <div>
-              <div className="flex items-center justify-between mb-3"><h2 className="font-serif text-2xl">📌 Recent orders</h2>
-                <span className="flex items-center gap-2"><span className="rounded-full bg-[#2b1d12] text-[#f5ead9] px-3 py-1 text-xs font-semibold">{recent.length} active</span>
+              <div className="flex items-center justify-between mb-3"><h2 className="font-serif text-2xl">📌 {t.recent}</h2>
+                <span className="flex items-center gap-2"><span className="rounded-full bg-[#2b1d12] text-[#f5ead9] px-3 py-1 text-xs font-semibold">{recent.length} {t.active}</span>
                 <button onClick={() => setRecentOpen(false)} aria-label="Close recent orders" className="rounded-full border border-[#e3d5bd] w-8 h-8 text-lg leading-none hover:bg-[#faf6ef]">×</button></span></div>
-              {recent.length === 0 && <p className="text-sm text-[#8a7a5f] bg-[#faf6ef] border border-[#e9dcc3] rounded-2xl p-4">No active orders yet — punched orders will pin here.</p>}
+              {recent.length === 0 && <p className="text-sm text-[#8a7a5f] bg-[#faf6ef] border border-[#e9dcc3] rounded-2xl p-4">{t.noActive}</p>}
               <div className="space-y-3 max-h-[calc(100vh-180px)] xl:max-h-[calc(100vh-190px)] overflow-y-auto pr-1">
                 {recent.map((o: any) => (
                   <article key={o.id} className="bg-[#2b1d12] text-[#f5ead9] rounded-2xl p-4 shadow-sm">
                     <div className="flex flex-wrap justify-between gap-2">
-                      <b>{o.number}</b>{(myIds.includes(o.id) || placed?.orderId === o.id) && <span className="rounded-full bg-emerald-600 text-white px-2.5 py-1 text-xs font-semibold">Your order</span>}
+                      <b>{o.number}</b>{(myIds.includes(o.id) || placed?.orderId === o.id) && <span className="rounded-full bg-emerald-600 text-white px-2.5 py-1 text-xs font-semibold">{t.yourOrderTag}</span>}
                       <span className="rounded-full bg-[#c9a86a] text-[#2b1d12] px-3 py-1 text-xs font-semibold">{statusLabel[o.status] || o.status}</span>
                     </div>
                     <ul className="mt-2 text-sm space-y-1 opacity-90">
@@ -346,6 +492,43 @@ export default function OrderPage() {
               <button onClick={() => setEditing(null)} className="flex-1 rounded-full border border-[#2b1d12] py-3 font-medium">Cancel</button>
               <button disabled={savingEdit} onClick={saveEdit} className="flex-1 rounded-full bg-[#8a5a1e] disabled:opacity-40 text-white py-3 font-semibold">{savingEdit ? "Saving…" : "Save changes"}</button>
             </div>
+          </div>
+        </div>
+      )}
+      {reserveOpen && (
+        <div className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-4" onClick={() => setReserveOpen(false)}>
+          <div onClick={e => e.stopPropagation()} className="max-h-[92vh] w-full sm:max-w-lg overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#fffaf2] p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="font-serif text-2xl">{t.reserve}</h2>
+              <button onClick={() => setReserveOpen(false)} aria-label="Close" className="rounded-full border border-[#e3d5bd] w-8 h-8 text-lg leading-none">×</button>
+            </div>
+            <p className="mt-1 text-sm text-[#8a7a5f]">Send a request — staff confirm your table in Reservations. The slot is held for 90 minutes.</p>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <input value={reserve.name} onChange={e => setReserve({ ...reserve, name: e.target.value })} placeholder={t.name}
+                className="rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+              <input value={reserve.phone} onChange={e => setReserve({ ...reserve, phone: e.target.value })} placeholder={t.phone} inputMode="tel"
+                className="rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+              <select value={reserve.tableId} onChange={e => setReserve({ ...reserve, tableId: e.target.value })}
+                className="rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm bg-white">
+                <option value="">{t.selectTable}</option>
+                {data.tables.map((tb: any) => <option key={tb.id} value={tb.id}>Table {tb.name} · {tb.zone} · {tb.seats} seats</option>)}
+              </select>
+              <input type="number" min={1} max={100} value={reserve.guests} onChange={e => setReserve({ ...reserve, guests: Number(e.target.value) })}
+                placeholder="Guests" aria-label="Guests" className="rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+              <input type="date" value={reserve.date} min={new Date().toLocaleDateString("en-CA")}
+                onChange={e => setReserve({ ...reserve, date: e.target.value })} aria-label="Date"
+                className="rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+              <input type="time" value={reserve.time} onChange={e => setReserve({ ...reserve, time: e.target.value })} aria-label="Time"
+                className="rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+              <input value={reserve.note} onChange={e => setReserve({ ...reserve, note: e.target.value })} placeholder={t.note}
+                className="sm:col-span-2 rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+            </div>
+            {reserveMsg && <p className={`mt-3 text-sm rounded-xl px-4 py-3 border ${reserveMsg.startsWith("Request received") ? "text-emerald-800 bg-emerald-50 border-emerald-200" : "text-red-700 bg-red-50 border-red-200"}`}>{reserveMsg}</p>}
+            <button disabled={reserveBusy || !reserve.name.trim() || !reserve.phone.trim() || !reserve.tableId || !reserve.date}
+              onClick={submitReservation}
+              className="mt-5 w-full rounded-full bg-[#8a5a1e] disabled:opacity-40 text-white py-3.5 font-semibold">
+              {reserveBusy ? "Sending…" : t.reserve}
+            </button>
           </div>
         </div>
       )}

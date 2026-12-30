@@ -5,13 +5,15 @@ import { useApp } from "@/lib/client";
 import { Page, card, Pill, Pills, Empty, btnPrimary } from "@/components/ui";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
-import { ChefHat, Clock } from "lucide-react";
+import { ChefHat, Clock, Printer } from "lucide-react";
+import { KitchenTicketModal } from "@/components/orderbits";
 import { fmtPKR } from "@/lib/utils";
 
 function Kitchen() {
   const { data, act, toast, refresh } = useApp();
   const [station, setStation] = useState("All");
   const [, setTick] = useState(0);
+  const [ticket, setTicket] = useState<any>(null);
   useEffect(() => { const t = setInterval(() => { setTick(x => x + 1); refresh(); }, 30000); return () => clearInterval(t); }, [refresh]);
   const tickets = (data?.orders || [])
     .filter((o: any) => ["CONFIRMED", "PREPARING", "READY"].includes(o.status))
@@ -36,6 +38,8 @@ function Kitchen() {
                   <ChefHat size={15} /> {o.channel === "DINE_IN" ? `Table ${o.table?.name || "—"}` : "Takeaway"}
                   <span className={`inline-flex items-center gap-1 font-bold ${mins >= 20 ? "text-red-600" : mins >= 12 ? "text-amber-600" : ""}`}><Clock size={14} /> {mins} min</span>
                 </p>
+                <button className="mt-2 inline-flex items-center gap-1.5 rounded-full border border-amber-900/15 dark:border-white/15 px-3 py-1.5 text-xs font-bold hover:bg-amber-50 dark:hover:bg-white/10"
+                  onClick={() => setTicket(o)}><Printer size={13} /> Kitchen Ticket (80mm)</button>
                 <p className="mt-1 text-xs font-semibold">{o.paymentStatus === "PAID" ? <span className="text-emerald-700">Paid</span> : <span className="text-red-600">Payment due {fmtPKR(o.total - o.paidAmount)}</span>}</p>
                 <div className="mt-3 space-y-2">
                   {items.map((it: any) => (
@@ -63,6 +67,7 @@ function Kitchen() {
           })}
         </div>
       )}
+      {ticket && <KitchenTicketModal order={ticket} onClose={() => setTicket(null)} />}
     </Page>
   );
 }

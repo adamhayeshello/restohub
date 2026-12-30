@@ -13,7 +13,9 @@ function ItemForm({ item, onClose }: { item: any; onClose: () => void }) {
     name: item?.name || "", categoryId: item?.categoryId || data?.categories?.[0]?.id || "", price: item?.price || 0,
     station: item?.station || "Grill", dietaryTags: item?.dietaryTags || "", prepMinutes: item?.prepMinutes || 10,
     description: item?.description || "", isAvailable: item?.isAvailable ?? true,
+    imageUrl: item?.imageUrl || "", branchId: item?.branchId || "",
   });
+  const [uploading, setUploading] = useState(false);
   const [recipe, setRecipe] = useState<{ inventoryItemId: string; quantity: number }[]>((item?.recipe || []).map((r: any) => ({ inventoryItemId: r.inventoryItemId, quantity: r.quantity })));
   const [busy, setBusy] = useState(false);
   const set = (k: string, v: any) => setF(s => ({ ...s, [k]: v }));
@@ -29,6 +31,37 @@ function ItemForm({ item, onClose }: { item: any; onClose: () => void }) {
         <div><label className={label}>Dietary Tags (comma separated)</label><input value={f.dietaryTags} onChange={e => set("dietaryTags", e.target.value)} className={input} placeholder="Spicy, Vegetarian" /></div>
         <div><label className={label}>Prep Minutes</label><input type="number" min={1} value={f.prepMinutes} onChange={e => set("prepMinutes", Number(e.target.value))} className={input} /></div>
         <div className="sm:col-span-2"><label className={label}>Description</label><input value={f.description} onChange={e => set("description", e.target.value)} className={input} /></div>
+        <div className="sm:col-span-2"><label className={label}>Photo — upload or paste image URL</label>
+          <div className="flex flex-wrap items-center gap-2">
+            {f.imageUrl && /* eslint-disable-next-line @next/next/no-img-element */ <img src={f.imageUrl} alt="" className="h-14 w-14 rounded-xl object-cover border border-amber-900/10" />}
+            <input value={f.imageUrl} onChange={e => set("imageUrl", e.target.value)} className={`${input} min-w-[200px] flex-1`} placeholder="https://… (or upload →)" />
+            <label className={`${btnGhost} cursor-pointer`}>
+              {uploading ? "Uploading…" : "Upload Photo"}
+              <input type="file" accept="image/jpeg,image/png,image/webp" className="hidden" disabled={uploading}
+                onChange={async e => {
+                  const file = e.target.files?.[0]; e.target.value = "";
+                  if (!file) return;
+                  if (file.size > 3 * 1024 * 1024) { toast("Image must be 3 MB or smaller", false); return; }
+                  setUploading(true);
+                  try {
+                    const fd = new FormData(); fd.append("file", file);
+                    const r = await fetch("/api/upload", { method: "POST", body: fd });
+                    const j = await r.json().catch(() => ({}));
+                    if (!r.ok || !j.url) throw new Error(j.error || "Upload failed");
+                    set("imageUrl", j.url); toast("Photo uploaded");
+                  } catch (err) { toast(err instanceof Error ? err.message : "Upload failed", false); }
+                  finally { setUploading(false); }
+                }} />
+            </label>
+            {f.imageUrl && <button className="text-sm font-semibold text-red-600" onClick={() => set("imageUrl", "")}>Remove</button>}
+          </div>
+          <p className="mt-1 text-xs opacity-60">JPG, PNG or WebP, max 3 MB. Shown on the customer order page.</p>
+        </div>
+        <div><label className={label}>Branch</label>
+          <select value={f.branchId} onChange={e => set("branchId", e.target.value)} className={input}>
+            <option value="">All branches</option>
+            {(data?.branches || []).filter((b: any) => b.isActive).map((b: any) => <option key={b.id} value={b.id}>{b.name} only</option>)}
+          </select></div>
         <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={f.isAvailable} onChange={e => set("isAvailable", e.target.checked)} className="h-4 w-4 accent-amber-600" /> Available in POS</label>
       </div>
       <div className="mt-4">
@@ -50,7 +83,7 @@ function ItemForm({ item, onClose }: { item: any; onClose: () => void }) {
         <button className={btnGhost} onClick={onClose}>Cancel</button>
         <button disabled={busy || !f.name || !f.categoryId} className={btnPrimary} onClick={async () => {
           setBusy(true);
-          try { await act("saveMenuItem", { id: item?.id, ...f, recipe: recipe.filter(r => r.inventoryItemId && r.quantity > 0) }); toast("Menu item saved"); onClose(); }
+          try { await act("saveMenuItem", { id: item?.id, ...f, imageUrl: f.imageUrl || null, branchId: f.branchId || null, recipe: recipe.filter(r => r.inventoryItemId && r.quantity > 0) }); toast("Menu item saved"); onClose(); }
           catch {} finally { setBusy(false); }
         }}>{busy ? "Saving…" : "Save Item"}</button>
       </div>
@@ -84,9 +117,11 @@ function Menu() {
       {items.length === 0 ? <Empty title="No menu items" body="Add your first item with the Add Item button." /> : (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {items.map((m: any) => (
-            <div key={m.id} className={`${card} p-4 ${!m.isAvailable ? "opacity-60" : ""}`}>
+            <div key={m.id} className={`${card} overflow-hidden ${!m.isAvailable ? "opacity-60" : ""}`}>
+              {m.imageUrl && /* eslint-disable-next-line @next/next/no-img-element */ <img src={m.imageUrl} alt={m.name} className="h-36 w-full object-cover" loading="lazy" />}
+              <div className="p-4">
               <div className="flex items-start justify-between gap-2">
-                <div><p className="font-bold">{m.name}</p><p className="text-xs opacity-60">{m.category?.name} · {m.station} · {m.prepMinutes} min</p></div>
+                <div><p className="font-bold">{m.name}</p><p className="text-xs opacity-60">{m.category?.name} · {m.station} · {m.prepMinutes} min{m.branchId ? " · " + ((data?.branches || []).find((b: any) => b.id === m.branchId)?.name || "One branch") + " only" : ""}</p></div>
                 <b className="text-amber-700 dark:text-amber-300">{fmtPKR(m.price)}</b>
               </div>
               {m.dietaryTags && <p className="mt-2 flex flex-wrap gap-1">{m.dietaryTags.split(",").map((t: string) => <span key={t} className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">{t.trim()}</span>)}</p>}
@@ -104,6 +139,7 @@ function Menu() {
                   <button className="rounded-lg p-2 hover:bg-amber-50 dark:hover:bg-white/10" onClick={() => setEditing(m)} aria-label="Edit"><Pencil size={16} /></button>
                   <button className="rounded-lg p-2 text-red-600 hover:bg-red-50" onClick={() => setDeleting(m)} aria-label="Delete"><Trash2 size={16} /></button>
                 </span>
+              </div>
               </div>
             </div>
           ))}

@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import bcrypt from "bcryptjs";
 import { db, RID, withBatch } from "./db";
 import { SYSTEM_ROLES, LEGACY_ROLE_MAP } from "./permissions";
@@ -13,7 +14,7 @@ const ACCOUNTS = [
   { name: "Ali Cashier", email: "cashier@restohub.local", password: "cashier123", role: "CASHIER" },
   { name: "Usman Kitchen", email: "kitchen@restohub.local", password: "kitchen123", role: "KITCHEN" },
 ];
-const SEED_VERSION = 8;
+const SEED_VERSION = 9;
 const CONTENT_TABLES = [
   "orderItem", "payment", "order", "recipeIngredient", "menuItem", "category",
   "inventoryItem", "diningTable", "customer", "staff", "notification", "activityLog",
@@ -59,7 +60,8 @@ async function init() {
       await ensureTables();
       await ensureMenu();
       if (again.version < 6) await fillStockRandom();
-      await ensureRoles(again.version < 8);
+      await ensureRoles(again.version < 8, again.version < 9);
+      if (again.version < 9) await migrateBatch3();
     } else if (restaurant) {
       // One-time reset of the old demo dataset: wipe all content,
       // keep only the owner account, restore fresh default settings.
@@ -72,6 +74,7 @@ async function init() {
       await ensureMenu();
       await fillStockRandom();
       await ensureRoles();
+      await migrateBatch3();
       await db.restaurant.update({ where: { id: RID }, data: { name: "RestoHub", currency: "PKR" } });
       const branches = await db.branch.findMany({ where: { restaurantId: RID } });
       if (branches.length === 0) await db.branch.create({ data: { restaurantId: RID, name: "Main Branch", isMain: true } });
@@ -89,6 +92,7 @@ async function init() {
       await ensureMenu();
       await fillStockRandom();
       await ensureRoles();
+      await migrateBatch3();
     }
     if (again) await db.meta.update({ where: { id: "seed" }, data: { version: SEED_VERSION } });
     else await db.meta.create({ data: { id: "seed", version: SEED_VERSION } });
@@ -188,7 +192,7 @@ async function fillStockRandom() {
   }
 }
 
-async function ensureRoles(grantBatch2Modules = false) {
+async function ensureRoles(grantBatch2Modules = false, grantBatch3Modules = false) {
   // Seed v7: roles & permissions. Creates system roles once, maps existing
   // accounts (Owner->Super Admin, Manager->Admin, Cashier, Kitchen) by
   // roleId without touching credentials or any content data. Custom roles
@@ -197,12 +201,21 @@ async function ensureRoles(grantBatch2Modules = false) {
   for (const def of SYSTEM_ROLES) {
     let row = await db.role.findUnique({ where: { key: def.key } });
     if (!row) row = await db.role.create({ data: { restaurantId: RID, key: def.key, name: def.name, description: def.description, permissions: def.permissions, isSystem: true } });
-    else if (grantBatch2Modules) {
+    else if (grantBatch2Modules || grantBatch3Modules) {
       // Seed v8 (Batch 2) one-time grant, preserving every other edited
       // permission: Admin gets cash+expenses+purchases, Cashier gets
       // cash+expenses, Kitchen gets none. Super Admin is always full.
       // Custom roles are untouched — Super Admin can grant via Staff page.
-      const grant: Record<string, string[]> = { ADMIN: ["cash", "expenses", "purchases"], CASHIER: ["cash", "expenses"] };
+      const grant: Record<string, string[]> = {};
+      if (grantBatch2Modules) { grant.ADMIN = ["cash", "expenses", "purchases"]; grant.CASHIER = ["cash", "expenses"]; }
+      if (grantBatch3Modules) {
+        // Seed v9 (Batch 3) one-time grant, preserving edited permissions:
+        // Admin gets reservations+delivery+offers, Cashier the same three,
+        // Kitchen gets delivery status. Custom roles untouched.
+        grant.ADMIN = [...(grant.ADMIN || []), "reservations", "delivery", "offers"];
+        grant.CASHIER = [...(grant.CASHIER || []), "reservations", "delivery", "offers"];
+        grant.KITCHEN = ["delivery"];
+      }
       const add = grant[def.key] || [];
       if (add.length) {
         const perms = row.permissions || { modules: [], actions: [] };
@@ -223,5 +236,37 @@ async function ensureRoles(grantBatch2Modules = false) {
     if (st.roleId) continue;
     const role = byKey[LEGACY_ROLE_MAP[st.role] || ""];
     if (role) await db.staff.update({ where: { id: st.id }, data: { roleId: role.id } });
+  }
+}
+
+async function migrateBatch3() {
+  // Seed v9 (Batch 3): additive only — nothing wiped or overwritten.
+  // Main Branch backfill, setting defaults for delivery/loyalty/payment
+  // methods, customer loyalty balances start at 0.
+  let branches = await db.branch.findMany({ where: { restaurantId: RID } });
+  if (branches.length === 0)
+    branches = [await db.branch.create({ data: { restaurantId: RID, name: "Main Branch", isMain: true, isActive: true } })];
+  const main = branches.find((b: any) => b.isMain) || branches[0];
+  if (!main.isMain) await db.branch.update({ where: { id: main.id }, data: { isMain: true } });
+  for (const b of branches) if (b.isActive === undefined)
+    await db.branch.update({ where: { id: b.id }, data: { isActive: true } });
+  for (const t of await db.diningTable.findMany({ where: { restaurantId: RID } }))
+    if (!t.branchId) await db.diningTable.update({ where: { id: t.id }, data: { branchId: main.id } });
+  for (const o of await db.order.findMany({ where: { restaurantId: RID } })) {
+    const data: Record<string, unknown> = {};
+    if (!o.branchId) data.branchId = main.id;
+    if (o.channel === "DELIVERY" && !o.deliveryStatus) data.deliveryStatus = "PENDING";
+    if (Object.keys(data).length) await db.order.update({ where: { id: o.id }, data });
+  }
+  for (const c of await db.customer.findMany({ where: { restaurantId: RID } }))
+    if (c.loyaltyPoints === undefined) await db.customer.update({ where: { id: c.id }, data: { loyaltyPoints: 0 } });
+  const setting = await db.setting.findUnique({ where: { restaurantId: RID } });
+  if (setting) {
+    const data: Record<string, unknown> = {};
+    if (setting.deliveryCharge === undefined) data.deliveryCharge = 150;
+    if (setting.deliveryFreeAbove === undefined) data.deliveryFreeAbove = 2000;
+    if (setting.loyaltyPointsPer100 === undefined) data.loyaltyPointsPer100 = 1;
+    if (setting.loyaltyPointValue === undefined) data.loyaltyPointValue = 1;
+    if (Object.keys(data).length) await db.setting.update({ where: { id: setting.id }, data });
   }
 }

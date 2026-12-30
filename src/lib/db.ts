@@ -13,14 +13,14 @@ const BLOB_PATH = "restohub/db.json";
 const useBlob = () => !!process.env.BLOB_READ_WRITE_TOKEN;
 type Row = Record<string, any>;
 type Store = Record<string, Row[]>;
-const TABLES = ["meta","role","restaurant","branch","user","staff","category","menuItem","inventoryItem","recipeIngredient","diningTable","customer","order","orderItem","payment","notification","setting","activityLog","heldOrder","notificationRead","rateLimit","cashShift","cashEntry","expense","supplier","purchase","wasteLog"];
+const TABLES = ["meta","role","restaurant","branch","user","staff","category","menuItem","inventoryItem","recipeIngredient","diningTable","customer","order","orderItem","payment","notification","setting","activityLog","heldOrder","notificationRead","rateLimit","cashShift","cashEntry","expense","supplier","purchase","wasteLog","reservation","promoCode","loyaltyEntry"];
 const RELATIONS: Record<string, Record<string, { table: string; fk: string; many?: boolean }>> = {
   category: { items: { table: "menuItem", fk: "categoryId", many: true } },
   menuItem: { category: { table: "category", fk: "categoryId" }, recipe: { table: "recipeIngredient", fk: "menuItemId", many: true } },
   recipeIngredient: { menuItem: { table: "menuItem", fk: "menuItemId" }, inventoryItem: { table: "inventoryItem", fk: "inventoryItemId" } },
   inventoryItem: { recipe: { table: "recipeIngredient", fk: "inventoryItemId", many: true } },
-  diningTable: { orders: { table: "order", fk: "tableId", many: true } },
-  customer: { orders: { table: "order", fk: "customerId", many: true } },
+  diningTable: { orders: { table: "order", fk: "tableId", many: true }, reservations: { table: "reservation", fk: "tableId", many: true } },
+  customer: { orders: { table: "order", fk: "customerId", many: true }, loyaltyEntries: { table: "loyaltyEntry", fk: "customerId", many: true } },
   order: { items: { table: "orderItem", fk: "orderId", many: true }, payments: { table: "payment", fk: "orderId", many: true }, table: { table: "diningTable", fk: "tableId" }, customer: { table: "customer", fk: "customerId" } },
   orderItem: { order: { table: "order", fk: "orderId" } },
   payment: { order: { table: "order", fk: "orderId" } },
@@ -211,7 +211,11 @@ function model(table: string) {
         diningTable: { seats: 4, zone: "Main Hall", status: "AVAILABLE", posX: 0, posY: 0, mergedWithId: null },
         order: { channel: "DINE_IN", status: "CONFIRMED", paymentStatus: "UNPAID", discountValue: 0, discountAmount: 0, taxRate: 0, taxAmount: 0, serviceCharge: 0, paidAmount: 0 },
         payment: { isRefund: false }, notification: { isRead: false },
-        setting: { restaurantName: "RestoHub", currency: "PKR", taxEnabled: false, taxRate: 5, serviceChargeRate: 0, receiptFooter: "Thank you for dining with us!", orderPrefix: "RH" },
+        setting: { restaurantName: "RestoHub", currency: "PKR", taxEnabled: false, taxRate: 5, serviceChargeRate: 0, receiptFooter: "Thank you for dining with us!", orderPrefix: "RH", deliveryCharge: 150, deliveryFreeAbove: 2000, loyaltyPointsPer100: 1, loyaltyPointValue: 1 },
+        customer: { loyaltyPoints: 0 },
+        reservation: { status: "BOOKED", durationMinutes: 90, source: "ADMIN" },
+        promoCode: { type: "PERCENT", minOrder: 0, usageLimit: 0, usedCount: 0, isActive: true },
+        branch: { isMain: false, isActive: true },
       };
       // `items: {create:[...]}` is the order nested-create; a plain array
       // (e.g. purchase lines) is a real column and must be kept.

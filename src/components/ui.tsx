@@ -58,6 +58,8 @@ const statusColors: Record<string, string> = {
   OPEN: "bg-emerald-100 text-emerald-800", CLOSED: "bg-stone-200 text-stone-700",
   PENDING: "bg-amber-100 text-amber-800", APPROVED: "bg-emerald-100 text-emerald-800",
   REJECTED: "bg-red-100 text-red-800", RECEIVED: "bg-emerald-100 text-emerald-800",
+  BOOKED: "bg-blue-100 text-blue-800", SEATED: "bg-teal-100 text-teal-800", NO_SHOW: "bg-red-100 text-red-800",
+  ASSIGNED: "bg-blue-100 text-blue-800", OUT_FOR_DELIVERY: "bg-amber-100 text-amber-800", DELIVERED: "bg-emerald-100 text-emerald-800",
 };
 export function Pill({ value }: { value: string }) {
   return <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${statusColors[value] || "bg-stone-100 text-stone-700"}`}>

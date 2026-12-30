@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { useApp } from "@/lib/client";
+import { useApp, inBranch } from "@/lib/client";
 import { Page, card, Pill, Pills, Empty } from "@/components/ui";
 import CountUp from "@/components/reactbits/CountUp";
 import SpotlightCard from "@/components/reactbits/SpotlightCard";
@@ -15,7 +15,8 @@ import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pi
 import { TrendingUp, ReceiptText, Flame, Armchair, Plus, AlertTriangle } from "lucide-react";
 
 function Dashboard() {
-  const { data } = useApp();
+  const { data, branchId } = useApp();
+  const mainId = (data?.branches || []).find((b: any) => b.isMain)?.id;
   const [range, setRange] = useState("Today");
   const [filter, setFilter] = useState("All");
   const orders = data?.orders || [];
@@ -24,7 +25,8 @@ function Dashboard() {
   const todayOrders = orders.filter((o: any) => new Date(o.createdAt).toDateString() === today && o.status !== "CANCELLED");
   const salesToday = agg ? agg.salesToday : todayOrders.reduce((s: number, o: any) => s + o.total, 0);
   const active = orders.filter((o: any) => ["CONFIRMED","PREPARING","READY","SERVED"].includes(o.status));
-  const occupied = (data?.tables || []).filter((t: any) => t.status === "OCCUPIED").length;
+  const branchTables = (data?.tables || []).filter((t: any) => inBranch(t, branchId, mainId));
+  const occupied = branchTables.filter((t: any) => t.status === "OCCUPIED").length;
   const chart: any[] = useMemo(() => {
     if (agg) return range === "Today" ? agg.chartToday : agg.chartWeek;
     if (range === "Today") {
@@ -57,12 +59,12 @@ function Dashboard() {
     return Object.values(map).sort((a, b) => b.qty - a.qty).slice(0, 5);
   }, [orders, agg]);
   const lowStock = (data?.inventory || []).filter((i: any) => i.stockQty <= i.reorderLevel);
-  const liveOrders = active.filter((o: any) => filter === "All" || o.status === filter.toUpperCase());
+  const liveOrders = active.filter((o: any) => inBranch(o, branchId, mainId) && (filter === "All" || o.status === filter.toUpperCase()));
   const kpis = [
     { label: "Today's Sales", value: salesToday, prefix: moneySymbol(), icon: TrendingUp, note: "Live · " + (data?.setting?.currency || "PKR") },
     { label: "Orders Today", value: agg ? agg.ordersToday : todayOrders.length, prefix: "", icon: ReceiptText, note: "Dine-in, takeaway + online" },
     { label: "Active Orders", value: agg ? agg.activeCount : active.length, prefix: "", icon: Flame, note: "In kitchen / serving" },
-    { label: "Tables Busy", value: occupied, prefix: "", suffix: ` / ${(data?.tables || []).length}`, icon: Armchair, note: "Live floor status" },
+    { label: "Tables Busy", value: occupied, prefix: "", suffix: ` / ${branchTables.length}`, icon: Armchair, note: "Live floor status" },
   ];
   const colors = ["#d97706", "#059669", "#2563eb", "#9333ea", "#dc2626", "#0891b2"];
   return (

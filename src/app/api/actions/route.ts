@@ -9,6 +9,8 @@ import { currencySymbol } from "@/lib/currency";
 import crypto from "crypto";
 import { estimateTimes, autoCompleteDue, queueDelayFor } from "@/lib/timing";
 import { nextOrderNumber } from "@/lib/order-number";
+import { deliveryChargeFor, normalizePaymentMethods, paymentLabel } from "@/lib/features";
+import { priceOffers, commitOffers, releaseOffers, syncLoyaltyEarn, reservationConflict, resolveBranchId } from "@/lib/order-helpers";
 
 const err = (m: string, s = 400) => NextResponse.json({ error: m }, { status: s });
 async function notify(type: string, title: string, body: string) {
@@ -97,25 +99,36 @@ async function handlePost(body: any) {
       case "createOrder": {
         if (!need("pos")) return err("Your role cannot use POS.", 403);
         const p = z.object({
-          channel: z.enum(["DINE_IN", "TAKEAWAY"]), tableId: z.string().nullable().optional(),
+          channel: z.enum(["DINE_IN", "TAKEAWAY", "DELIVERY"]), tableId: z.string().nullable().optional(),
           customerId: z.string().nullable().optional(), note: z.string().optional(),
+          address: z.string().max(300).optional(), branchId: z.string().nullable().optional(),
+          promoCode: z.string().max(40).optional(), redeemPoints: z.number().int().min(0).default(0),
+          paymentMethod: z.enum(["CASH", "CARD", "BANK", "EASYPAISA", "JAZZCASH"]).default("CASH"),
           serviceChargeEnabled: z.boolean().default(true),
           discountType: z.enum(["PERCENT", "FIXED"]).nullable().optional(), discountValue: z.number().min(0).default(0),
           items: z.array(z.object({ menuItemId: z.string(), quantity: z.number().int().min(1), note: z.string().optional() })).min(1),
         }).parse(payload);
         if (p.channel === "DINE_IN" && !p.tableId) return err("Select a table for a dine-in order.");
+        if (p.channel === "DELIVERY" && !p.address?.trim()) return err("Enter the delivery address.");
         const setting = await db.setting.findUnique({ where: { restaurantId: RID } });
         const menu = await db.menuItem.findMany({ where: { id: { in: p.items.map(i => i.menuItemId) }, isActive: true } });
         const byId = Object.fromEntries(menu.map((m: any) => [m.id, m]));
         for (const i of p.items) { if (!byId[i.menuItemId]) return err("A menu item no longer exists."); if (!byId[i.menuItemId].isAvailable) return err(byId[i.menuItemId].name + " is unavailable."); }
         const subtotal = money(p.items.reduce((s, i) => s + byId[i.menuItemId].price * i.quantity, 0));
-        let discountAmount = p.discountType === "PERCENT" ? subtotal * Math.min(100, p.discountValue) / 100 : p.discountType === "FIXED" ? p.discountValue : 0;
-        discountAmount = money(Math.min(subtotal, discountAmount));
-        if (discountAmount > 0 && !can("discount")) return err("Your role cannot give discounts.", 403);
+        let manualDiscount = p.discountType === "PERCENT" ? subtotal * Math.min(100, p.discountValue) / 100 : p.discountType === "FIXED" ? p.discountValue : 0;
+        manualDiscount = money(Math.min(subtotal, manualDiscount));
+        if (manualDiscount > 0 && !can("discount")) return err("Your role cannot give discounts.", 403);
+        const customer = p.customerId ? await db.customer.findUnique({ where: { id: p.customerId } }) : null;
+        if (p.customerId && !customer) return err("Selected customer no longer exists.");
+        const priced = await priceOffers({ subtotal, manualDiscount, promoCode: p.promoCode, customer, redeemPoints: p.redeemPoints, setting });
+        if ("error" in priced) return err(priced.error);
+        const discountAmount = money(Math.min(subtotal, manualDiscount + priced.promoDiscount + priced.loyaltyDiscount));
         const taxRate = setting?.taxEnabled ? setting.taxRate : 0;
         const taxAmount = money((subtotal - discountAmount) * taxRate / 100);
         const serviceCharge = p.serviceChargeEnabled ? money((subtotal - discountAmount) * (setting?.serviceChargeRate || 0) / 100) : 0;
-        const total = money(subtotal - discountAmount + taxAmount + serviceCharge);
+        const deliveryCharge = p.channel === "DELIVERY" ? deliveryChargeFor(setting, subtotal - discountAmount) : 0;
+        const total = money(subtotal - discountAmount + taxAmount + serviceCharge + deliveryCharge);
+        const branchId = await resolveBranchId(p.branchId);
         const shortages = await stockShortages(p.items);
         if (shortages.length && (setting?.stockPolicy || "WARN") === "BLOCK")
           return err("Not enough stock: " + shortages.map(x => `${x.name} needs ${x.required} ${x.unit}, only ${x.available} left`).join("; ") + ".", 409);
@@ -123,18 +136,24 @@ async function handlePost(body: any) {
         const est = estimateTimes(p.items.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })), new Date(), await queueDelayFor(p.items.map(i => byId[i.menuItemId].station)));
         const order = await db.order.create({ data: {
           ...est,
-          restaurantId: RID, number, channel: p.channel, tableId: p.tableId || null, customerId: p.customerId || null,
+          restaurantId: RID, number, channel: p.channel, tableId: p.channel === "DINE_IN" ? p.tableId || null : null, customerId: p.customerId || null,
+          branchId, deliveryAddress: p.channel === "DELIVERY" ? p.address!.trim() : null,
+          deliveryCharge, deliveryStatus: p.channel === "DELIVERY" ? "PENDING" : null, riderId: null, riderName: null,
+          paymentMethod: p.paymentMethod, paymentReference: null,
+          promoCode: priced.promo ? priced.promo.code : null, promoDiscount: priced.promoDiscount,
+          loyaltyPointsRedeemed: priced.loyaltyPoints, loyaltyDiscount: priced.loyaltyDiscount,
           status: "CONFIRMED", subtotal, discountType: p.discountType || null, discountValue: p.discountValue, discountAmount,
           taxRate, taxAmount, serviceCharge, total, note: p.note || null, createdByName: user.name,
           editTokenHash: crypto.createHash("sha256").update(crypto.randomBytes(32).toString("base64url")).digest("hex"),
           items: { create: p.items.map(i => ({ menuItemId: i.menuItemId, nameSnapshot: byId[i.menuItemId].name, priceSnapshot: byId[i.menuItemId].price, quantity: i.quantity, note: i.note || null, station: byId[i.menuItemId].station })) },
         }});
         await deductStock(order.id);
-        if (p.tableId) await db.diningTable.update({ where: { id: p.tableId }, data: { status: "OCCUPIED" } });
-        await notify("ORDER", "New order " + number, `${p.channel === "DINE_IN" ? "Dine-in" : "Takeaway"} order placed — ${await sym()}${Math.round(total).toLocaleString()}.`);
+        await commitOffers(order.id, customer, priced);
+        if (p.channel === "DINE_IN" && p.tableId) await db.diningTable.update({ where: { id: p.tableId }, data: { status: "OCCUPIED" } });
+        await notify("ORDER", "New order " + number, `${p.channel === "DINE_IN" ? "Dine-in" : p.channel === "DELIVERY" ? "Delivery" : "Takeaway"} order placed — ${await sym()}${Math.round(total).toLocaleString()}.`);
         if (shortages.length) await notify("STOCK", "Stock short on order " + number, shortages.map(x => `${x.name}: needed ${x.required} ${x.unit}, had ${x.available}`).join("; ") + ". Order was still placed (warn mode).");
         await log(user.name, "ORDER_CREATED", number);
-        if (discountAmount > 0) await log(user.name, "DISCOUNT", `${number} discount ${await sym()}${Math.round(discountAmount)} (${p.discountType} ${p.discountValue})`);
+        if (discountAmount > 0) await log(user.name, "DISCOUNT", `${number} discount ${await sym()}${Math.round(discountAmount)}${priced.promo ? " promo " + priced.promo.code : ""}${priced.loyaltyPoints ? " loyalty " + priced.loyaltyPoints + " pts" : ""}${manualDiscount ? ` manual ${p.discountType} ${p.discountValue}` : ""}`);
         return NextResponse.json({ ok: true, orderId: order.id, number, stockWarnings: shortages, ...est });
       }
       case "advanceOrder": {
@@ -188,6 +207,7 @@ async function handlePost(body: any) {
         if (["READY", "SERVED", "COMPLETED", "CANCELLED"].includes(o.status)) return err("This order cannot be cancelled now. Use a refund instead.");
         if (o.status === "PREPARING" && !payload.reason) return err("A reason is required to cancel an order already in preparation.");
         const restore = o.status === "CONFIRMED";
+        await releaseOffers(o);
         await db.order.update({ where: { id: o.id }, data: { status: "CANCELLED", cancelReason: payload.reason || null } });
         await db.orderItem.updateMany({ where: { orderId: o.id }, data: { status: "CANCELLED" } });
         if (restore) await deductStock(o.id, true);
@@ -200,7 +220,7 @@ async function handlePost(body: any) {
       }
       case "recordPayment": {
         if (!need("payments")) return err("Your role cannot record payments.", 403);
-        const p = z.object({ orderId: z.string(), method: z.enum(["CASH", "CARD", "BANK", "OTHER"]), amount: z.number().positive(), reference: z.string().optional(), isRefund: z.boolean().default(false), reason: z.string().optional() }).parse(payload);
+        const p = z.object({ orderId: z.string(), method: z.enum(["CASH", "CARD", "BANK", "EASYPAISA", "JAZZCASH", "OTHER"]), amount: z.number().positive(), reference: z.string().optional(), isRefund: z.boolean().default(false), reason: z.string().optional() }).parse(payload);
         const o = await db.order.findUnique({ where: { id: p.orderId } });
         if (!o) return err("Order not found.", 404);
         if (p.isRefund) {
@@ -212,7 +232,12 @@ async function handlePost(body: any) {
         const shift = p.method === "CASH" ? await openShift() : null;
         await db.payment.create({ data: { restaurantId: RID, orderId: p.orderId, method: p.method, amount: money(p.amount), reference: p.reference || null, isRefund: p.isRefund, reason: p.reason || null, createdByName: user.name, shiftId: shift?.id || null } });
         const updated = await syncPayment(p.orderId);
-        await notify("PAYMENT", (p.isRefund ? "Refund" : "Payment") + " — " + o.number, `${await sym()}${Math.round(p.amount).toLocaleString()} via ${p.method}. Status: ${updated?.paymentStatus}.`);
+        await syncLoyaltyEarn(p.orderId);
+        if (!p.isRefund && o.paymentMethod !== p.method)
+          await db.order.update({ where: { id: o.id }, data: { paymentMethod: p.method, paymentReference: p.reference || o.paymentReference || null } });
+        else if (!p.isRefund && p.reference)
+          await db.order.update({ where: { id: o.id }, data: { paymentReference: p.reference } });
+        await notify("PAYMENT", (p.isRefund ? "Refund" : "Payment") + " — " + o.number, `${await sym()}${Math.round(p.amount).toLocaleString()} via ${paymentLabel(p.method)}${p.reference ? " (ref " + p.reference + ")" : ""}. Status: ${updated?.paymentStatus}.`);
         await log(user.name, p.isRefund ? "REFUND" : "PAYMENT", `${o.number} ${await sym()}${Math.round(p.amount)} ${p.method}${p.isRefund && p.reason ? " — reason: " + p.reason : ""}`);
         await autoCompleteDue();
         const after = await db.order.findUnique({ where: { id: p.orderId } });
@@ -236,8 +261,10 @@ async function handlePost(body: any) {
         if (!need("menu")) return err("Not allowed.", 403);
         if (!can("menuEdit")) return err("Your role cannot edit the menu or prices.", 403);
         const p = z.object({ id: z.string().optional(), name: z.string().min(1), categoryId: z.string(), price: z.number().min(0), station: z.string(), dietaryTags: z.string().default(""), prepMinutes: z.number().int().min(1).default(10), description: z.string().optional(), isAvailable: z.boolean().default(true),
+          imageUrl: z.string().max(600).nullable().optional(), branchId: z.string().nullable().optional(),
           recipe: z.array(z.object({ inventoryItemId: z.string(), quantity: z.number().positive() })).default([]) }).parse(payload);
-        const data = { restaurantId: RID, name: p.name, categoryId: p.categoryId, price: p.price, station: p.station, dietaryTags: p.dietaryTags, prepMinutes: p.prepMinutes, description: p.description || null, isAvailable: p.isAvailable };
+        if (p.imageUrl && !/^(https?:\/\/|\/)/.test(p.imageUrl)) return err("Image must be an http(s) URL or an uploaded image.");
+        const data = { restaurantId: RID, name: p.name, categoryId: p.categoryId, price: p.price, station: p.station, dietaryTags: p.dietaryTags, prepMinutes: p.prepMinutes, description: p.description || null, isAvailable: p.isAvailable, imageUrl: p.imageUrl || null, branchId: p.branchId || null };
         const beforeItem = p.id ? await db.menuItem.findUnique({ where: { id: p.id } }) : null;
         const item = p.id ? await db.menuItem.update({ where: { id: p.id }, data }) : await db.menuItem.create({ data });
         if (beforeItem && beforeItem.price !== p.price)
@@ -263,9 +290,10 @@ async function handlePost(body: any) {
       }
       case "saveTable": {
         if (!need("tables") && !need("dashboard")) return err("Not allowed.", 403);
-        const p = z.object({ id: z.string().optional(), name: z.string().min(1), seats: z.number().int().min(1), zone: z.string().default("Main Hall") }).parse(payload);
-        const t = p.id ? await db.diningTable.update({ where: { id: p.id }, data: { name: p.name, seats: p.seats, zone: p.zone } })
-          : await db.diningTable.create({ data: { restaurantId: RID, name: p.name, seats: p.seats, zone: p.zone, posX: 10 + Math.random() * 75, posY: 10 + Math.random() * 75 } });
+        const p = z.object({ id: z.string().optional(), name: z.string().min(1), seats: z.number().int().min(1), zone: z.string().default("Main Hall"), branchId: z.string().nullable().optional() }).parse(payload);
+        const branchId = await resolveBranchId(p.branchId);
+        const t = p.id ? await db.diningTable.update({ where: { id: p.id }, data: { name: p.name, seats: p.seats, zone: p.zone, ...(p.branchId !== undefined ? { branchId } : {}) } })
+          : await db.diningTable.create({ data: { restaurantId: RID, name: p.name, seats: p.seats, zone: p.zone, branchId, posX: 10 + Math.random() * 75, posY: 10 + Math.random() * 75 } });
         return NextResponse.json({ ok: true, id: t.id });
       }
       case "setTableStatus": {
@@ -422,10 +450,15 @@ async function handlePost(body: any) {
       }
       case "saveSettings": {
         if (!need("settings")) return err("Not allowed.", 403);
-        const p = z.object({ restaurantName: z.string().min(1), currency: z.string().min(1), taxEnabled: z.boolean(), taxRate: z.number().min(0).max(100), serviceChargeRate: z.number().min(0).max(100), receiptFooter: z.string(), orderPrefix: z.string().min(1).max(6), stockPolicy: z.enum(["WARN", "BLOCK"]).default("WARN") }).parse(payload);
+        const p = z.object({ restaurantName: z.string().min(1), currency: z.string().min(1), taxEnabled: z.boolean(), taxRate: z.number().min(0).max(100), serviceChargeRate: z.number().min(0).max(100), receiptFooter: z.string(), orderPrefix: z.string().min(1).max(6), stockPolicy: z.enum(["WARN", "BLOCK"]).default("WARN"),
+          deliveryCharge: z.number().min(0).max(100000).default(150), deliveryFreeAbove: z.number().min(0).max(10000000).default(2000),
+          loyaltyPointsPer100: z.number().min(0).max(1000).default(1), loyaltyPointValue: z.number().min(0).max(10000).default(1),
+          paymentMethods: z.record(z.string(), z.object({ enabled: z.boolean(), details: z.string().max(300).default("") })).optional() }).parse(payload);
         const prevSetting = await db.setting.findUnique({ where: { restaurantId: RID } });
-        await db.setting.update({ where: { restaurantId: RID }, data: p });
-        const changes = prevSetting ? Object.entries(p).filter(([k, v]) => (prevSetting as any)[k] !== v).map(([k, v]) => `${k}=${v}`) : [];
+        const data = { ...p, paymentMethods: normalizePaymentMethods(p.paymentMethods ?? prevSetting?.paymentMethods) };
+        if (!Object.values(data.paymentMethods).some(m => m.enabled)) return err("Enable at least one payment method.");
+        await db.setting.update({ where: { restaurantId: RID }, data });
+        const changes = prevSetting ? Object.entries(p).filter(([k, v]) => typeof v !== "object" && (prevSetting as any)[k] !== v).map(([k, v]) => `${k}=${v}`) : [];
         await log(user.name, "SETTINGS", "Settings updated" + (changes.length ? ": " + changes.join(", ") : ""));
         return NextResponse.json({ ok: true });
       }
@@ -522,7 +555,7 @@ async function handlePost(body: any) {
       case "saveExpense": {
         if (!need("expenses")) return err("Your role cannot manage expenses.", 403);
         const p = z.object({ id: z.string().optional(), category: z.enum(EXPENSE_CATEGORIES), description: z.string().min(1),
-          amount: z.number().positive(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), method: z.enum(["CASH", "CARD", "BANK", "OTHER"]), note: z.string().optional() }).parse(payload);
+          amount: z.number().positive(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), method: z.enum(["CASH", "CARD", "BANK", "EASYPAISA", "JAZZCASH", "OTHER"]), note: z.string().optional() }).parse(payload);
         const isApprover = user.isSuperAdmin || user.roleKey === "ADMIN";
         const existing = p.id ? await db.expense.findUnique({ where: { id: p.id } }) : null;
         if (p.id && !existing) return err("Expense not found.", 404);
@@ -686,6 +719,172 @@ async function handlePost(body: any) {
         if (item) await db.inventoryItem.update({ where: { id: item.id }, data: { stockQty: money(item.stockQty + waste.quantity) } });
         await db.wasteLog.delete({ where: { id: waste.id } });
         await log(user.name, "WASTE_DELETED", `${waste.itemName} ${waste.quantity} ${waste.unit} restored to stock`);
+        return NextResponse.json({ ok: true });
+      }
+
+      // ---------- Batch 3: Reservations ----------
+      case "saveReservation": {
+        if (!need("reservations") && !need("dashboard")) return err("Your role cannot manage reservations.", 403);
+        const p = z.object({ id: z.string().optional(), tableId: z.string().min(1),
+          date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), time: z.string().regex(/^\d{2}:\d{2}$/),
+          durationMinutes: z.number().int().min(15).max(480).default(90),
+          guests: z.number().int().min(1).max(100), name: z.string().trim().min(1).max(80),
+          phone: z.string().trim().min(5).max(25), note: z.string().max(300).optional(),
+          status: z.enum(["PENDING", "BOOKED", "SEATED", "COMPLETED", "CANCELLED", "NO_SHOW"]).default("BOOKED") }).parse(payload);
+        const table = await db.diningTable.findUnique({ where: { id: p.tableId } });
+        if (!table) return err("Select a valid table.");
+        if (["PENDING", "BOOKED", "SEATED"].includes(p.status)) {
+          const clash = await reservationConflict(p.tableId, p.date, p.time, p.durationMinutes, p.id);
+          if (clash) return err(`Table ${table.name} already has a reservation on ${clash.date} at ${clash.time} (${clash.name}, ${clash.guests} guests). Pick another time or table.`, 409);
+        }
+        const data = { restaurantId: RID, tableId: p.tableId, branchId: table.branchId || await resolveBranchId(null),
+          date: p.date, time: p.time, durationMinutes: p.durationMinutes, guests: p.guests,
+          name: p.name, phone: p.phone, note: p.note || null, status: p.status };
+        const r = p.id ? await db.reservation.update({ where: { id: p.id }, data })
+          : await db.reservation.create({ data: { ...data, source: "ADMIN", createdByName: user.name } });
+        if (p.status === "SEATED") await db.diningTable.update({ where: { id: p.tableId }, data: { status: "OCCUPIED" } });
+        await log(user.name, "RESERVATION_SAVED", `${p.name} · Table ${table.name} · ${p.date} ${p.time} · ${p.guests} guests · ${p.status}`);
+        return NextResponse.json({ ok: true, id: r.id });
+      }
+      case "setReservationStatus": {
+        if (!need("reservations") && !need("dashboard")) return err("Your role cannot manage reservations.", 403);
+        const p = z.object({ id: z.string(), status: z.enum(["PENDING", "BOOKED", "SEATED", "COMPLETED", "CANCELLED", "NO_SHOW"]) }).parse(payload);
+        const r = await db.reservation.findUnique({ where: { id: p.id } });
+        if (!r) return err("Reservation not found.", 404);
+        if (["BOOKED", "SEATED"].includes(p.status)) {
+          const clash = await reservationConflict(r.tableId, r.date, r.time, r.durationMinutes || 90, r.id);
+          if (clash) return err(`Table already reserved at ${clash.time} by ${clash.name}.`, 409);
+        }
+        await db.reservation.update({ where: { id: r.id }, data: { status: p.status } });
+        const table = await db.diningTable.findUnique({ where: { id: r.tableId } });
+        if (table && p.status === "SEATED") await db.diningTable.update({ where: { id: table.id }, data: { status: "OCCUPIED" } });
+        if (table && ["COMPLETED", "CANCELLED", "NO_SHOW"].includes(p.status) && table.status === "RESERVED")
+          await db.diningTable.update({ where: { id: table.id }, data: { status: "AVAILABLE" } });
+        await log(user.name, "RESERVATION_" + p.status, `${r.name} · ${r.date} ${r.time}`);
+        return NextResponse.json({ ok: true, status: p.status });
+      }
+      case "deleteReservation": {
+        if (!need("reservations")) return err("Your role cannot manage reservations.", 403);
+        await db.reservation.delete({ where: { id: payload.id } }).catch(() => null);
+        return NextResponse.json({ ok: true });
+      }
+      // ---------- Batch 3: Delivery ----------
+      case "assignRider": {
+        if (!need("delivery") && !need("orders")) return err("Your role cannot manage delivery.", 403);
+        const p = z.object({ orderId: z.string(), riderId: z.string().nullable() }).parse(payload);
+        const o = await db.order.findUnique({ where: { id: p.orderId } });
+        if (!o) return err("Order not found.", 404);
+        if (o.channel !== "DELIVERY") return err("Only delivery orders get a rider.");
+        if (["DELIVERED"].includes(o.deliveryStatus || "")) return err("This order is already delivered.", 409);
+        let riderName: string | null = null;
+        if (p.riderId) {
+          const st = await db.staff.findUnique({ where: { id: p.riderId } });
+          if (!st || st.status !== "ACTIVE") return err("Select an active staff member as rider.");
+          riderName = st.name;
+        }
+        const deliveryStatus = p.riderId ? (o.deliveryStatus === "OUT_FOR_DELIVERY" ? "OUT_FOR_DELIVERY" : "ASSIGNED") : "PENDING";
+        await db.order.update({ where: { id: o.id }, data: { riderId: p.riderId, riderName, deliveryStatus } });
+        await notify("DELIVERY", "Rider " + (riderName ? "assigned" : "unassigned") + " — " + o.number,
+          riderName ? `${riderName} will deliver to ${o.deliveryAddress || "the customer"}.` : "Rider assignment removed.");
+        await log(user.name, "RIDER_ASSIGNED", `${o.number} -> ${riderName || "unassigned"}`);
+        return NextResponse.json({ ok: true, deliveryStatus, riderName });
+      }
+      case "setDeliveryStatus": {
+        if (!need("delivery") && !need("orders")) return err("Your role cannot manage delivery.", 403);
+        const p = z.object({ orderId: z.string(), status: z.enum(["PENDING", "ASSIGNED", "OUT_FOR_DELIVERY", "DELIVERED"]) }).parse(payload);
+        const o = await db.order.findUnique({ where: { id: p.orderId } });
+        if (!o) return err("Order not found.", 404);
+        if (o.channel !== "DELIVERY") return err("Only delivery orders have a delivery status.");
+        const flow = ["PENDING", "ASSIGNED", "OUT_FOR_DELIVERY", "DELIVERED"];
+        const cur = flow.indexOf(o.deliveryStatus || "PENDING"), next = flow.indexOf(p.status);
+        if (next === cur) return NextResponse.json({ ok: true, deliveryStatus: p.status });
+        if (next !== cur + 1 && !(p.status === "PENDING" && cur <= 1))
+          return err(`Delivery moves step by step: Pending → Rider assigned → Out for delivery → Delivered. Current: ${(o.deliveryStatus || "PENDING").replace(/_/g, " ")}.`, 409);
+        if (p.status === "ASSIGNED" && !o.riderId) return err("Assign a rider first.", 409);
+        const data: any = { deliveryStatus: p.status };
+        if (p.status === "DELIVERED" && !["COMPLETED", "CANCELLED"].includes(o.status)) {
+          data.status = "COMPLETED"; data.completedAt = new Date().toISOString();
+        }
+        await db.order.update({ where: { id: o.id }, data });
+        await notify("DELIVERY", "Delivery update — " + o.number, `Status: ${p.status.replace(/_/g, " ").toLowerCase()}${o.riderName ? " · Rider " + o.riderName : ""}.`);
+        await log(user.name, "DELIVERY_" + p.status, o.number);
+        return NextResponse.json({ ok: true, deliveryStatus: p.status });
+      }
+      // ---------- Batch 3: Promo codes & loyalty ----------
+      case "savePromo": {
+        if (!need("offers")) return err("Your role cannot manage offers.", 403);
+        const p = z.object({ id: z.string().optional(), code: z.string().trim().min(2).max(40),
+          type: z.enum(["PERCENT", "FIXED"]), value: z.number().positive(),
+          minOrder: z.number().min(0).default(0), expiryDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+          usageLimit: z.number().int().min(0).default(0), isActive: z.boolean().default(true) }).parse(payload);
+        if (p.type === "PERCENT" && p.value > 100) return err("Percent discount cannot exceed 100%.");
+        const code = p.code.toUpperCase().replace(/\s+/g, "");
+        const dupes = (await db.promoCode.findMany({ where: { restaurantId: RID, code } })).filter((x: any) => x.id !== p.id);
+        if (dupes.length) return err("A promo code " + code + " already exists.");
+        const data = { code, type: p.type, value: money(p.value), minOrder: money(p.minOrder),
+          expiryDate: p.expiryDate || null, usageLimit: p.usageLimit, isActive: p.isActive };
+        const promo = p.id ? await db.promoCode.update({ where: { id: p.id }, data })
+          : await db.promoCode.create({ data: { restaurantId: RID, ...data, usedCount: 0 } });
+        await log(user.name, "PROMO_SAVED", `${code} ${p.type === "PERCENT" ? p.value + "%" : await sym() + Math.round(p.value)}`);
+        return NextResponse.json({ ok: true, id: promo.id });
+      }
+      case "deletePromo": {
+        if (!need("offers")) return err("Your role cannot manage offers.", 403);
+        const promo = await db.promoCode.findUnique({ where: { id: payload.id } });
+        if (!promo) return err("Promo code not found.", 404);
+        await db.promoCode.update({ where: { id: promo.id }, data: { isActive: false } });
+        await log(user.name, "PROMO_DEACTIVATED", promo.code);
+        return NextResponse.json({ ok: true });
+      }
+      case "adjustLoyalty": {
+        if (!need("offers")) return err("Your role cannot manage offers.", 403);
+        if (!user.isSuperAdmin && user.roleKey !== "ADMIN") return err("Only Admin or Super Admin can adjust loyalty points.", 403);
+        const p = z.object({ customerId: z.string(), points: z.number().int().refine(v => v !== 0, "Enter points"), reason: z.string().trim().min(1) }).parse(payload);
+        const c = await db.customer.findUnique({ where: { id: p.customerId } });
+        if (!c) return err("Customer not found.", 404);
+        const balance = (c.loyaltyPoints || 0) + p.points;
+        if (balance < 0) return err(`Customer only has ${c.loyaltyPoints || 0} points.`, 409);
+        await db.customer.update({ where: { id: c.id }, data: { loyaltyPoints: balance } });
+        await db.loyaltyEntry.create({ data: { restaurantId: RID, customerId: c.id, type: "ADJUST", points: p.points, note: p.reason + " (" + user.name + ")" } });
+        await log(user.name, "LOYALTY_ADJUST", `${c.name} ${p.points > 0 ? "+" : ""}${p.points} pts — ${p.reason}`);
+        return NextResponse.json({ ok: true, balance });
+      }
+      // ---------- Batch 3: Branches ----------
+      case "saveBranch": {
+        if (!need("settings")) return err("Your role cannot manage branches.", 403);
+        const p = z.object({ id: z.string().optional(), name: z.string().trim().min(1).max(80),
+          address: z.string().max(300).optional(), phone: z.string().max(30).optional(),
+          isMain: z.boolean().default(false), isActive: z.boolean().default(true) }).parse(payload);
+        const branches = await db.branch.findMany({ where: { restaurantId: RID } });
+        const existing = p.id ? branches.find((b: any) => b.id === p.id) : null;
+        if (p.id && !existing) return err("Branch not found.", 404);
+        if (existing?.isMain && !p.isActive) return err("The main branch cannot be deactivated. Make another branch main first.", 409);
+        if (existing?.isMain && !p.isMain && branches.length > 1 && !branches.some((b: any) => b.id !== p.id && b.isMain))
+          return err("Make another branch the main branch first.", 409);
+        const data = { name: p.name, address: p.address || null, phone: p.phone || null,
+          isMain: branches.length === 0 ? true : p.isMain, isActive: p.isActive };
+        const branch = p.id ? await db.branch.update({ where: { id: p.id }, data })
+          : await db.branch.create({ data: { restaurantId: RID, ...data } });
+        if (data.isMain)
+          for (const b of branches) if (b.id !== branch.id && b.isMain)
+            await db.branch.update({ where: { id: b.id }, data: { isMain: false } });
+        await log(user.name, "BRANCH_SAVED", p.name + (data.isMain ? " (main)" : ""));
+        return NextResponse.json({ ok: true, id: branch.id });
+      }
+      case "deleteBranch": {
+        if (!need("settings")) return err("Your role cannot manage branches.", 403);
+        const branch = await db.branch.findUnique({ where: { id: payload.id } });
+        if (!branch) return err("Branch not found.", 404);
+        if (branch.isMain) return err("The main branch cannot be deleted.", 409);
+        const [tables, orders] = await Promise.all([
+          db.diningTable.count({ where: { branchId: branch.id } }),
+          db.order.count({ where: { branchId: branch.id } }),
+        ]);
+        if (tables > 0 || orders > 0)
+          return err(`"${branch.name}" still has ${tables} table(s) and ${orders} order(s). Deactivate it instead, or move its tables first.`, 409);
+        await db.menuItem.updateMany({ where: { branchId: branch.id }, data: { branchId: null } });
+        await db.branch.delete({ where: { id: branch.id } });
+        await log(user.name, "BRANCH_DELETED", branch.name);
         return NextResponse.json({ ok: true });
       }
       default: return err("Unknown action: " + action);

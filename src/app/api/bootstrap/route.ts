@@ -13,15 +13,15 @@ async function handleGet() {
   await autoCompleteDue();
   await ensureDailyBackup().catch(e => console.error("daily backup failed", e));
   const can = (m: string) => hasModule(user, m);
-  const [setting, heldOrders, roles, users, categories, menuItems, tables, customers, inventory, staff, allOrders, allPayments, notifications, activity, myReads, cashShifts, cashEntries, expenses, suppliers, purchases, wasteLogs] = await Promise.all([
+  const [setting, heldOrders, roles, users, categories, menuItems, tables, customers, inventory, staff, allOrders, allPayments, notifications, activity, myReads, cashShifts, cashEntries, expenses, suppliers, purchases, wasteLogs, reservations, promos, branches, loyaltyEntries] = await Promise.all([
     db.setting.findUnique({ where: { restaurantId: RID } }),
     can("pos") ? db.heldOrder.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" } }) : [],
     can("staff") ? db.role.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "asc" } }) : [],
     can("staff") ? db.user.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }) : [],
     (can("pos") || can("menu") || can("dashboard") || can("reports")) ? db.category.findMany({ where: { restaurantId: RID, isActive: true }, orderBy: { sortOrder: "asc" } }) : [],
     (can("pos") || can("menu") || can("dashboard") || can("reports")) ? db.menuItem.findMany({ where: { restaurantId: RID, isActive: true }, include: { category: true, recipe: { include: { inventoryItem: true } } }, orderBy: { name: "asc" } }) : [],
-    (can("dashboard") || can("pos") || can("tables")) ? db.diningTable.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }) : [],
-    (can("customers") || can("pos")) ? db.customer.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }) : [],
+    (can("dashboard") || can("pos") || can("tables") || can("reservations")) ? db.diningTable.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }) : [],
+    (can("customers") || can("pos") || can("offers")) ? db.customer.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }) : [],
     (can("inventory") || can("menu") || can("dashboard") || can("pos") || can("purchases")) ? db.inventoryItem.findMany({ where: { restaurantId: RID, isActive: true }, orderBy: { name: "asc" } }) : [],
     can("staff") ? db.staff.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }) : [],
     (can("orders") || can("kitchen") || can("pos") || can("dashboard") || can("payments") || can("reports") || can("customers"))
@@ -37,7 +37,17 @@ async function handleGet() {
     can("purchases") ? db.supplier.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }) : [],
     can("purchases") ? db.purchase.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 200 }) : [],
     (can("inventory") || can("reports") || can("dashboard")) ? db.wasteLog.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 200 }) : [],
+    (can("reservations") || can("dashboard") || can("tables")) ? db.reservation.findMany({ where: { restaurantId: RID }, orderBy: { date: "asc" }, take: 300 }) : [],
+    (can("offers") || can("pos")) ? db.promoCode.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" } }) : [],
+    db.branch.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "asc" } }),
+    can("offers") ? db.loyaltyEntry.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 100 }) : [],
   ]);
+  // Riders: slim staff list for delivery assignment (names only), wider
+  // than the full staff module so cashiers can assign riders.
+  const riders = (can("delivery") || can("orders"))
+    ? (await db.staff.findMany({ where: { restaurantId: RID, status: "ACTIVE" }, orderBy: { name: "asc" } }))
+        .map((st: any) => ({ id: st.id, name: st.name, role: st.role }))
+    : [];
 
   // Slim setting for everyone (same fields the public order page exposes);
   // full settings only with the settings module.
@@ -46,9 +56,12 @@ async function handleGet() {
     taxEnabled: !!setting.taxEnabled, taxRate: setting.taxRate,
     serviceChargeRate: setting.serviceChargeRate, receiptFooter: setting.receiptFooter,
     orderPrefix: setting.orderPrefix, stockPolicy: setting.stockPolicy || "WARN",
+    deliveryCharge: setting.deliveryCharge ?? 150, deliveryFreeAbove: setting.deliveryFreeAbove ?? 2000,
+    loyaltyPointsPer100: setting.loyaltyPointsPer100 ?? 1, loyaltyPointValue: setting.loyaltyPointValue ?? 1,
+    paymentMethods: setting.paymentMethods || null,
   } : null;
 
-  const seeCustomers = can("customers") || can("pos");
+  const seeCustomers = can("customers") || can("pos") || can("offers");
   const seePayments = can("payments") || can("reports") || can("pos");
   const slimOrder = (o: any) => ({
     id: o.id, number: o.number, channel: o.channel, status: o.status, paymentStatus: o.paymentStatus,
@@ -56,6 +69,13 @@ async function handleGet() {
     subtotal: o.subtotal, discountType: o.discountType || null, discountValue: o.discountValue || 0,
     discountAmount: o.discountAmount || 0, taxRate: o.taxRate || 0, taxAmount: o.taxAmount || 0,
     serviceCharge: o.serviceCharge || 0, total: o.total, paidAmount: o.paidAmount || 0,
+    branchId: o.branchId || null,
+    deliveryAddress: o.deliveryAddress || null, deliveryCharge: o.deliveryCharge || 0,
+    deliveryStatus: o.deliveryStatus || null, riderId: o.riderId || null, riderName: o.riderName || null,
+    paymentMethod: o.paymentMethod || null, paymentReference: o.paymentReference || null,
+    promoCode: o.promoCode || null, promoDiscount: o.promoDiscount || 0,
+    loyaltyPointsRedeemed: o.loyaltyPointsRedeemed || 0, loyaltyDiscount: o.loyaltyDiscount || 0,
+    loyaltyPointsEarned: o.loyaltyPointsEarned || 0,
     note: o.note || null, cancelReason: o.cancelReason || null, createdByName: o.createdByName || null,
     createdAt: o.createdAt, completedAt: o.completedAt || null,
     estimatedReadyAt: o.estimatedReadyAt || null, estimatedCompleteAt: o.estimatedCompleteAt || null,
@@ -70,6 +90,7 @@ async function handleGet() {
   allOrders.slice(0, 150).forEach((o: any) => keepIds.add(o.id));
   allOrders.forEach((o: any) => {
     if (["CONFIRMED", "PREPARING", "READY", "SERVED"].includes(o.status)) keepIds.add(o.id);
+    if (o.channel === "DELIVERY" && o.deliveryStatus && o.deliveryStatus !== "DELIVERED" && o.status !== "CANCELLED") keepIds.add(o.id);
     if (can("payments") && o.status !== "CANCELLED" && o.paymentStatus !== "PAID") keepIds.add(o.id);
   });
   const orders = allOrders.filter((o: any) => keepIds.has(o.id)).map(slimOrder);
@@ -129,10 +150,11 @@ async function handleGet() {
       category: m.category ? { id: m.category.id, name: m.category.name } : null,
       station: m.station, dietaryTags: m.dietaryTags, prepMinutes: m.prepMinutes,
       description: m.description || null, isAvailable: m.isAvailable,
+      imageUrl: m.imageUrl || null, branchId: m.branchId || null,
       recipe: (m.recipe || []).map((r: any) => ({ id: r.id, inventoryItemId: r.inventoryItemId, quantity: r.quantity, inventoryItem: r.inventoryItem ? { id: r.inventoryItem.id, name: r.inventoryItem.name, unit: r.inventoryItem.unit, costPerUnit: (can("menu") || can("inventory") || can("reports") || can("dashboard")) ? r.inventoryItem.costPerUnit : 0 } : null })),
     })),
     tables,
-    customers: seeCustomers ? customers.map((c: any) => ({ id: c.id, name: c.name, phone: c.phone || null, email: c.email || null, notes: c.notes || null, createdAt: c.createdAt })) : [],
+    customers: seeCustomers ? customers.map((c: any) => ({ id: c.id, name: c.name, phone: c.phone || null, email: c.email || null, notes: c.notes || null, loyaltyPoints: c.loyaltyPoints || 0, createdAt: c.createdAt })) : [],
     inventory: inventory.map((i: any) => ({
       id: i.id, name: i.name, unit: i.unit, stockQty: i.stockQty, reorderLevel: i.reorderLevel,
       costPerUnit: (can("inventory") || can("dashboard") || can("purchases") || can("menu") || can("reports")) ? i.costPerUnit : 0,
@@ -148,5 +170,10 @@ async function handleGet() {
     suppliers: slimSuppliers,
     purchases: can("purchases") ? purchases : [],
     wasteLogs: (can("inventory") || can("reports")) ? wasteLogs : [],
+    reservations: (can("reservations") || can("dashboard") || can("tables")) ? reservations : [],
+    promos: (can("offers") || can("pos")) ? promos : [],
+    branches: branches.map((b: any) => ({ id: b.id, name: b.name, address: b.address || null, phone: b.phone || null, isMain: !!b.isMain, isActive: b.isActive !== false })),
+    riders,
+    loyaltyEntries: can("offers") ? loyaltyEntries : [],
   });
 }

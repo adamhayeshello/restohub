@@ -31,7 +31,7 @@ function Customers() {
             <div key={c.id} className={`${card} p-4`}>
               <button className="w-full text-left" onClick={() => setDetail(c)}>
                 <p className="font-bold">{c.name}</p><p className="text-sm opacity-60">{c.phone || "No phone"}{c.email ? " · " + c.email : ""}</p>
-                <p className="mt-2 text-sm">{s.count} orders · <b>{fmtPKR(s.spent)}</b> total</p>
+                <p className="mt-2 text-sm">{s.count} orders · <b>{fmtPKR(s.spent)}</b> total · <b className="text-amber-700 dark:text-amber-300">{c.loyaltyPoints || 0} loyalty pts</b></p>
               </button>
               <div className="mt-2 flex justify-end gap-1">
                 <button className="rounded-lg p-2 hover:bg-amber-50 dark:hover:bg-white/10" onClick={() => open(c)} aria-label="Edit"><Pencil size={15} /></button>
@@ -56,7 +56,7 @@ function Customers() {
       )}
       {detail && (
         <Modal title={detail.name} onClose={() => setDetail(null)} wide>
-          <p className="text-sm opacity-70">{detail.phone || ""} {detail.email || ""} {detail.notes || ""}</p>
+          <p className="text-sm opacity-70">{detail.phone || ""} {detail.email || ""} {detail.notes || ""} · <b>{detail.loyaltyPoints || 0} loyalty points</b></p>
           <div className="mt-3 space-y-2">
             {stats(detail).orders.length === 0 ? <p className="text-sm opacity-60">No orders yet.</p> : stats(detail).orders.map((o: any) => (
               <div key={o.id} className="flex flex-wrap items-center gap-2 rounded-xl bg-amber-50 dark:bg-white/5 px-4 py-2.5 text-sm">
