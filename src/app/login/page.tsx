@@ -6,7 +6,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { motion } from "framer-motion";
 import { UtensilsCrossed } from "lucide-react";
-const schema = z.object({ email: z.string().email("Enter a valid email"), password: z.string().min(1, "Password is required") });
+const schema = z.object({ email: z.string().trim().regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, "Enter a valid email"), password: z.string().min(1, "Password is required") });
 type Form = z.infer<typeof schema>;
 export default function LoginPage() {
   const router = useRouter();
@@ -28,7 +28,7 @@ export default function LoginPage() {
         </div>
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
           <div><label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-stone-500">Email</label>
-            <input {...register("email")} type="email" autoComplete="email" placeholder="owner@restohub.local" className="w-full rounded-xl border border-amber-900/15 px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-amber-500" />
+            <input {...register("email")} type="text" inputMode="email" autoComplete="email" placeholder="owner@restohub.local" className="w-full rounded-xl border border-amber-900/15 px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-amber-500" />
             {errors.email && <p className="mt-1 text-xs text-red-600">{errors.email.message}</p>}</div>
           <div><label className="mb-1 block text-xs font-semibold uppercase tracking-wide text-stone-500">Password</label>
             <input {...register("password")} type="password" autoComplete="current-password" placeholder="Your password" className="w-full rounded-xl border border-amber-900/15 px-3 py-2.5 text-sm outline-none focus:ring-2 focus:ring-amber-500" />
@@ -36,6 +36,11 @@ export default function LoginPage() {
           {error && <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
           <button disabled={isSubmitting} className="w-full rounded-xl bg-amber-600 py-3 text-sm font-bold text-white hover:bg-amber-700 disabled:opacity-50">{isSubmitting ? "Signing in…" : "Sign in"}</button>
         </form>
+
+        <p className="mt-5 rounded-xl bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-900">
+          Local demo logins — Owner: owner@restohub.local / owner123 · Manager: manager@restohub.local / manager123 ·
+          Cashier: cashier@restohub.local / cashier123 · Kitchen: kitchen@restohub.local / kitchen123
+        </p>
       </motion.div>
     </div>
   );

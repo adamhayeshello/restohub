@@ -13,7 +13,7 @@ export async function POST(req: NextRequest) {
   await ensureSeed();
   const body = await req.json().catch(() => ({}));
   if (body.action === "logout") { await clearSession(); return NextResponse.json({ ok: true }); }
-  const parsed = z.object({ email: z.string().email(), password: z.string().min(1) }).safeParse(body);
+  const parsed = z.object({ email: z.string().trim().regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/), password: z.string().min(1) }).safeParse(body);
   if (!parsed.success) return NextResponse.json({ error: "Enter a valid email and password." }, { status: 400 });
   const u = await db.user.findUnique({ where: { email: parsed.data.email.toLowerCase().trim() } });
   if (!u || !u.isActive || !(await bcrypt.compare(parsed.data.password, u.passwordHash)))
