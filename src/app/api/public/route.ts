@@ -11,9 +11,20 @@ export async function GET(req: NextRequest) {
   await autoCompleteDue();
   // Safe public order tracking: only order facts, never customer name/phone.
   const safeOrder = (o: any) => ({ id: o.id, number: o.number, status: o.status, paymentStatus: o.paymentStatus, total: o.total, channel: o.channel, tableName: o.table?.name || null, createdAt: o.createdAt, estimatedReadyAt: o.estimatedReadyAt || null, estimatedCompleteAt: o.estimatedCompleteAt || null, estimatedMinutes: o.estimatedMinutes || null, items: o.items.map((i: any) => ({ name: i.nameSnapshot, quantity: i.quantity, price: i.priceSnapshot, status: i.status })) });
+  // ALL active orders (pinned Recent orders on /order) — safe fields only, newest first, no cap.
+  const activeOrders = async () => {
+    const rows = await db.order.findMany({ where: { restaurantId: RID, status: { in: ["CONFIRMED", "PREPARING", "READY", "SERVED"] } }, include: { items: true, table: true }, orderBy: { createdAt: "desc" } });
+    // Pin expiration: 1 hour from placement — display only, order data stays in dashboard.
+    const cutoff = Date.now() - 60 * 60 * 1000;
+    return rows.filter((o: any) => new Date(o.createdAt).getTime() >= cutoff)
+      .map((o: any) => ({ ...safeOrder(o), pinExpiresAt: new Date(new Date(o.createdAt).getTime() + 60 * 60 * 1000).toISOString() }));
+  };
+  if (req.nextUrl.searchParams.get("active")) {
+    return NextResponse.json({ activeOrders: await activeOrders() });
+  }
   const orderIds = req.nextUrl.searchParams.get("orderIds");
   if (orderIds) {
-    const ids = orderIds.split(",").filter(Boolean).slice(0, 5);
+    const ids = orderIds.split(",").filter(Boolean);
     const orders = [];
     for (const id of ids) {
       const o = await db.order.findUnique({ where: { id }, include: { items: true, table: true } });
@@ -41,6 +52,7 @@ export async function GET(req: NextRequest) {
     categories: categories.map((c: any) => ({ id: c.id, name: c.name })),
     menuItems: menuItems.map((m: any) => ({ id: m.id, name: m.name, price: m.price, categoryId: m.categoryId, description: m.description, dietaryTags: m.dietaryTags, prepMinutes: m.prepMinutes })),
     tables: tables.map((t: any) => ({ id: t.id, name: t.name, seats: t.seats, zone: t.zone, status: t.status })),
+    activeOrders: await activeOrders(),
   });
 }
 

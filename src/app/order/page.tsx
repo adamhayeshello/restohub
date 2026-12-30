@@ -13,7 +13,8 @@ export default function OrderPage() {
   const [address, setAddress] = useState(""); const [note, setNote] = useState("");
   const [placing, setPlacing] = useState(false); const [error, setError] = useState("");
   const [placed, setPlaced] = useState<any>(null);
-  const [recent, setRecent] = useState<any[]>([]);
+  const [recent, setRecent] = useState<any[]>([]); // ALL active orders pinned
+  const [myIds, setMyIds] = useState<string[]>([]);
   const [, setTick] = useState(0);
   useEffect(() => { const t = setInterval(() => setTick(x => x + 1), 30000); return () => clearInterval(t); }, []);
 
@@ -23,20 +24,20 @@ export default function OrderPage() {
   }, []);
   useEffect(() => { load(); }, [load]);
 
-  // Recent orders: only order IDs stored (never name/phone); shown until COMPLETED/CANCELLED
-  const ACTIVE = ["CONFIRMED", "PREPARING", "READY", "SERVED"];
+  // Pinned Recent orders: EVERY active order (any device/POS) stays pinned until complete.
+  // Only this device's own order IDs are stored (never name/phone) to tag "Your order".
   const fetchRecent = useCallback(async () => {
     let ids: string[] = [];
     try { ids = JSON.parse(localStorage.getItem("rh-recent-orders") || "[]"); } catch { ids = []; }
-    if (!ids.length) { setRecent([]); return; }
-    const r = await fetch("/api/public?orderIds=" + ids.join(","), { cache: "no-store" });
+    const r = await fetch("/api/public?active=1", { cache: "no-store" });
     if (!r.ok) return;
     const j = await r.json();
-    const active = (j.orders || []).filter((o: any) => ACTIVE.includes(o.status));
-    const activeIds = active.map((o: any) => o.id);
-    if (activeIds.length !== ids.length) localStorage.setItem("rh-recent-orders", JSON.stringify(activeIds));
+    const active = j.activeOrders || [];
+    const activeIdSet = new Set(active.map((o: any) => o.id));
+    const mine = ids.filter(id => activeIdSet.has(id));
+    if (mine.length !== ids.length) localStorage.setItem("rh-recent-orders", JSON.stringify(mine));
+    setMyIds(mine);
     setRecent(active);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => { fetchRecent(); const t = setInterval(fetchRecent, 4000); return () => clearInterval(t); }, [fetchRecent]);
 
@@ -77,7 +78,7 @@ export default function OrderPage() {
       setPlaced({ orderId: j.orderId, number: j.number, total: j.total, status: "CONFIRMED" });
       try {
         const ids = JSON.parse(localStorage.getItem("rh-recent-orders") || "[]");
-        localStorage.setItem("rh-recent-orders", JSON.stringify([j.orderId, ...ids.filter((x: string) => x !== j.orderId)].slice(0, 5)));
+        localStorage.setItem("rh-recent-orders", JSON.stringify([j.orderId, ...ids.filter((x: string) => x !== j.orderId)]));
       } catch { /* storage unavailable */ }
       fetchRecent();
       resetForm();
@@ -102,36 +103,6 @@ export default function OrderPage() {
 
       <div className="max-w-6xl mx-auto px-4 py-6 grid lg:grid-cols-[1fr_360px] gap-6 items-start">
         <section>
-          {recent.length > 0 && (
-            <div className="mb-5">
-              <h2 className="font-serif text-2xl mb-3">Recent orders</h2>
-              <div className="space-y-3">
-                {recent.map((o: any) => (
-                  <article key={o.id} className="bg-[#2b1d12] text-[#f5ead9] rounded-2xl p-4 shadow-sm">
-                    <div className="flex flex-wrap justify-between gap-2">
-                      <b>{o.number}</b>
-                      <span className="rounded-full bg-[#c9a86a] text-[#2b1d12] px-3 py-1 text-xs font-semibold">{statusLabel[o.status] || o.status}</span>
-                    </div>
-                    <ul className="mt-2 text-sm space-y-1 opacity-90">
-                      {(o.items || []).map((i: any, k: number) => <li key={k} className="flex justify-between"><span>{i.quantity} × {i.name}</span><span>{rs(i.price * i.quantity)}</span></li>)}
-                    </ul>
-                    {o.estimatedCompleteAt && (() => {
-                      const mins = Math.ceil((new Date(o.estimatedCompleteAt).getTime() - Date.now()) / 60000);
-                      const readyMins = o.estimatedReadyAt ? Math.ceil((new Date(o.estimatedReadyAt).getTime() - Date.now()) / 60000) : null;
-                      return <p className="mt-2 text-sm font-medium text-[#c9a86a]">{mins > 0
-                        ? `${readyMins !== null && readyMins > 0 ? `Ready in ~${readyMins} min · ` : ""}Completes in ~${mins} min (by ${new Date(o.estimatedCompleteAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})${o.paymentStatus === "PAID" ? " · Paid ✓ auto-completes" : " · Payment pending"}`
-                        : o.paymentStatus === "PAID" ? "Completing…" : "Time complete — awaiting payment. Please pay at the counter."}</p>;
-                    })()}
-                    <p className="mt-2 text-sm flex flex-wrap justify-between gap-2">
-                      <span>{o.channel === "DINE_IN" ? `Dine in${o.tableName ? " · Table " + o.tableName : ""}` : o.channel === "DELIVERY" ? "Delivery" : "Takeaway"}{o.createdAt ? " · " + new Date(o.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}</span>
-                      <b>Total {rs(o.total)}</b>
-                    </p>
-                  </article>
-                ))}
-              </div>
-              <p className="mt-2 text-xs text-[#8a7a5f]">Your order stays here until it is complete.</p>
-            </div>
-          )}
           <div className="flex gap-2 overflow-x-auto pb-2 -mx-1 px-1">
             {["All", ...data.categories.map((c: any) => c.name)].map((c: string) => (
               <button key={c} onClick={() => setCat(c)}
@@ -215,6 +186,38 @@ export default function OrderPage() {
                 {placing ? "Placing order…" : `Place order · ${rs(total)}`}
               </button>
               <p className="mt-3 text-xs text-center text-[#8a7a5f]">No online payment — pay at the counter or on delivery.</p>
+            </div>
+          )}
+          {true && (
+            <div className="mt-5">
+              <div className="flex items-center justify-between mb-3"><h2 className="font-serif text-2xl">📌 Recent orders</h2><span className="rounded-full bg-[#2b1d12] text-[#f5ead9] px-3 py-1 text-xs font-semibold">{recent.length} active</span></div>
+              {recent.length === 0 && <p className="text-sm text-[#8a7a5f] bg-white border border-[#e9dcc3] rounded-2xl p-4">No active orders yet — punched orders will pin here.</p>}
+              <div className="space-y-3 max-h-[70vh] overflow-y-auto pr-1">
+                {recent.map((o: any) => (
+                  <article key={o.id} className="bg-[#2b1d12] text-[#f5ead9] rounded-2xl p-4 shadow-sm">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <b>{o.number}</b>{(myIds.includes(o.id) || placed?.orderId === o.id) && <span className="rounded-full bg-emerald-600 text-white px-2.5 py-1 text-xs font-semibold">Your order</span>}
+                      <span className="rounded-full bg-[#c9a86a] text-[#2b1d12] px-3 py-1 text-xs font-semibold">{statusLabel[o.status] || o.status}</span>
+                    </div>
+                    <ul className="mt-2 text-sm space-y-1 opacity-90">
+                      {(o.items || []).map((i: any, k: number) => <li key={k} className="flex justify-between"><span>{i.quantity} × {i.name}</span><span>{rs(i.price * i.quantity)}</span></li>)}
+                    </ul>
+                    {o.estimatedCompleteAt && (() => {
+                      const mins = Math.ceil((new Date(o.estimatedCompleteAt).getTime() - Date.now()) / 60000);
+                      const readyMins = o.estimatedReadyAt ? Math.ceil((new Date(o.estimatedReadyAt).getTime() - Date.now()) / 60000) : null;
+                      return <p className="mt-2 text-sm font-medium text-[#c9a86a]">{mins > 0
+                        ? `${readyMins !== null && readyMins > 0 ? `Ready in ~${readyMins} min · ` : ""}Completes in ~${mins} min (by ${new Date(o.estimatedCompleteAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })})${o.paymentStatus === "PAID" ? " · Paid ✓ auto-completes" : " · Payment pending"}`
+                        : o.paymentStatus === "PAID" ? "Completing…" : "Time complete — awaiting payment. Please pay at the counter."}</p>;
+                    })()}
+                    <p className="mt-2 text-sm flex flex-wrap justify-between gap-2">
+                      <span>{o.channel === "DINE_IN" ? `Dine in${o.tableName ? " · Table " + o.tableName : ""}` : o.channel === "DELIVERY" ? "Delivery" : "Takeaway"}{o.createdAt ? " · " + new Date(o.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}</span>
+                      <b>Total {rs(o.total)}</b>
+                    </p>
+                    {o.pinExpiresAt && <p className="mt-1 text-xs opacity-70">📌 Expires in {Math.max(0, Math.ceil((new Date(o.pinExpiresAt).getTime() - Date.now()) / 60000))} min</p>}
+                  </article>
+                ))}
+              </div>
+              <p className="mt-2 text-xs text-[#8a7a5f]">Every punched order pins here and stays until it is complete.</p>
             </div>
           )}
         </aside>
