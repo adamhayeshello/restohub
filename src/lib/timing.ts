@@ -23,8 +23,22 @@ export function estimateTimes(lines: { prepMinutes?: number; quantity: number }[
 
 const ACTIVE = ["CONFIRMED", "PREPARING", "READY", "SERVED"];
 
-/* Lazy serverless-safe auto-complete, called on API reads/writes. */
-export async function autoCompleteDue() { return withBatch(autoCompleteDueInner); }
+/* Lazy serverless-safe auto-complete, called on API reads/writes.
+   Read-mostly: a cheap cached pre-check runs first; only when an order
+   actually needs a transition (due+paid, or missing estimate backfill)
+   do we enter the serialized write transaction. Previously EVERY
+   bootstrap/public poll queued a fresh-read transaction, which under
+   polling from several tabs could hang the dashboard skeleton. */
+export async function autoCompleteDue() {
+  const now = Date.now();
+  const orders = await db.order.findMany({ where: { restaurantId: RID } });
+  const needsWork = (orders as any[]).some(o =>
+    ACTIVE.includes(o.status) &&
+    (!o.estimatedCompleteAt ||
+      (o.paymentStatus === "PAID" && new Date(o.estimatedCompleteAt).getTime() <= now)));
+  if (!needsWork) return;
+  return withBatch(autoCompleteDueInner);
+}
 async function autoCompleteDueInner() {
   const now = Date.now();
   const orders = await db.order.findMany({ where: { restaurantId: RID }, include: { items: true } });

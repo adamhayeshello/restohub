@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import Wrap from "@/components/wrap";
+
 import { useApp } from "@/lib/client";
 import { Page, card, Empty, Modal, Confirm, input, label, btnPrimary, btnGhost, Pill } from "@/components/ui";
 import { fmtPKR } from "@/lib/utils";
@@ -72,4 +72,4 @@ function Customers() {
     </Page>
   );
 }
-export default function CustomersPage() { return <Wrap><Customers /></Wrap>; }
+export default function CustomersPage() { return <Customers />; }

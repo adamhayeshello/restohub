@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import Wrap from "@/components/wrap";
+
 import { useApp } from "@/lib/client";
 import { Page, card, input, label, btnPrimary } from "@/components/ui";
 import { useEffect, useState } from "react";
@@ -51,4 +51,4 @@ function Settings() {
     </Page>
   );
 }
-export default function SettingsPage() { return <Wrap><Settings /></Wrap>; }
+export default function SettingsPage() { return <Settings />; }

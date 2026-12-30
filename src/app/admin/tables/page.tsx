@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import Wrap from "@/components/wrap";
+
 import { useApp } from "@/lib/client";
 import { Page, card, Pill, Empty, Modal, input, label, btnPrimary, btnGhost } from "@/components/ui";
 import FloorPlan from "@/components/floor";
@@ -83,4 +83,4 @@ function Tables() {
     </Page>
   );
 }
-export default function TablesPage() { return <Wrap><Tables /></Wrap>; }
+export default function TablesPage() { return <Tables />; }

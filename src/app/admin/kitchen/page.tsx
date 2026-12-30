@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import Wrap from "@/components/wrap";
+
 import { useApp } from "@/lib/client";
 import { Page, card, Pill, Pills, Empty, btnPrimary } from "@/components/ui";
 import { useEffect, useState } from "react";
@@ -65,4 +65,4 @@ function Kitchen() {
     </Page>
   );
 }
-export default function KitchenPage() { return <Wrap><Kitchen /></Wrap>; }
+export default function KitchenPage() { return <Kitchen />; }

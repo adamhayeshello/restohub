@@ -1,9 +1,9 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState, ReactNode } from "react";
+import { useEffect, useState, ReactNode } from "react";
 import { LayoutDashboard, MonitorSmartphone, ReceiptText, ChefHat, BookOpen, LayoutGrid, Users, Boxes, UserCog, CreditCard, BarChart3, Bell, Settings, Menu, X, Search, Moon, Sun, LogOut, UtensilsCrossed } from "lucide-react";
-import { useApp } from "@/lib/client";
+import { useApp, clearAppCache } from "@/lib/client";
 import { Loading } from "./ui";
 
 export const NAV = [
@@ -28,6 +28,11 @@ export default function Shell({ children }: { children: ReactNode }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
+  // Smooth tabs: prefetch every sidebar route once, and silently refresh
+  // data in the background on navigation (cached UI renders instantly,
+  // no skeleton flash — skeleton is first-load only).
+  useEffect(() => { NAV.forEach(n => router.prefetch(n.href)); }, [router]);
+  useEffect(() => { refresh(); }, [pathname, refresh]);
   if (loading && !data) return <div className="min-h-screen bg-[#faf3e7] dark:bg-[#17100a]"><Loading /></div>;
   if (error && !data) return (
     <div className="flex min-h-screen items-center justify-center bg-[#faf3e7] dark:bg-[#17100a] p-6">
@@ -46,7 +51,7 @@ export default function Shell({ children }: { children: ReactNode }) {
     ...(data?.orders || []).filter((o: { number: string }) => o.number.toLowerCase().includes(q.toLowerCase())).slice(0, 4).map((o: { number: string }) => ({ label: o.number, href: "/admin/orders", kind: "Order" })),
     ...(data?.menuItems || []).filter((m: { name: string }) => m.name.toLowerCase().includes(q.toLowerCase())).slice(0, 4).map((m: { name: string }) => ({ label: m.name, href: "/admin/menu", kind: "Menu item" })),
   ] : [];
-  const logout = async () => { await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "logout" }) }); router.replace("/admin/login"); };
+  const logout = async () => { clearAppCache(); await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "logout" }) }); router.replace("/admin/login"); };
   const sidebar = (
     <div className="flex h-full flex-col bg-[#221610] text-amber-50">
       <div className="flex items-center gap-3 px-5 py-5">
@@ -58,7 +63,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         {nav.map(n => {
           const active = pathname === n.href;
           return (
-            <Link key={n.key} href={n.href} onClick={() => setOpen(false)}
+            <Link key={n.key} href={n.href} prefetch onClick={() => setOpen(false)}
               className={`flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition hover:translate-x-0.5 ${active ? "bg-amber-600 text-white shadow" : "text-amber-100/80 hover:bg-white/10"}`}>
               <n.icon size={18} />{n.label}
               {n.key === "notifications" && unread > 0 && <span className="ml-auto rounded-full bg-red-500 px-2 py-0.5 text-[11px] font-bold text-white">{unread}</span>}

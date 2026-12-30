@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useState } from "react";
 import Link from "next/link";
-import Wrap from "@/components/wrap";
+
 import { useApp } from "@/lib/client";
 import { Page, card, Empty, btnGhost, btnPrimary, Modal, Pill } from "@/components/ui";
 import AnimatedList, { AnimatedItem } from "@/components/reactbits/AnimatedList";
@@ -116,4 +116,4 @@ function Notifications() {
     </Page>
   );
 }
-export default function NotificationsPage() { return <Wrap><Notifications /></Wrap>; }
+export default function NotificationsPage() { return <Notifications />; }

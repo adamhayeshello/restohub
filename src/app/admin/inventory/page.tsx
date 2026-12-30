@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import Wrap from "@/components/wrap";
+
 import { useApp } from "@/lib/client";
 import { Page, card, Empty, Modal, Confirm, input, label, btnPrimary, btnGhost, Pills } from "@/components/ui";
 import { fmtPKR } from "@/lib/utils";
@@ -83,4 +83,4 @@ function Inventory() {
     </Page>
   );
 }
-export default function InventoryPage() { return <Wrap><Inventory /></Wrap>; }
+export default function InventoryPage() { return <Inventory />; }

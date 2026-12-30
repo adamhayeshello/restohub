@@ -61,11 +61,20 @@ async function loadFresh(): Promise<Store> {
   try { return normalize(JSON.parse(fs.readFileSync(FILE, "utf8"))); }
   catch { return normalize({} as Store); }
 }
+let loadPromise: Promise<Store> | null = null;
 async function load(): Promise<Store> {
-  if (store && (dirty || txContext.getStore() || Date.now() - loadedAt < 300)) return store;
-  store = await loadFresh();
-  loadedAt = Date.now();
-  return store;
+  // Read cache 2s + in-flight dedupe: bootstrap fires ~14 parallel queries;
+  // without dedupe each one started its own fresh Blob read (stampede),
+  // churning the global store/etag and starving the mutation queue.
+  // Mutations are unaffected — withBatch always starts from loadFresh().
+  if (store && (dirty || txContext.getStore() || Date.now() - loadedAt < 2000)) return store;
+  if (loadPromise) return loadPromise;
+  loadPromise = (async () => {
+    store = await loadFresh();
+    loadedAt = Date.now();
+    return store;
+  })().finally(() => { loadPromise = null; });
+  return loadPromise;
 }
 async function persistNow(): Promise<void> {
   if (!store) return;

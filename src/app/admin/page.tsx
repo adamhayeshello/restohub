@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import Wrap from "@/components/wrap";
+
 import { useApp } from "@/lib/client";
 import { Page, card, Pill, Pills, Empty } from "@/components/ui";
 import CountUp from "@/components/reactbits/CountUp";
@@ -151,4 +151,4 @@ function Dashboard() {
     </Page>
   );
 }
-export default function Home() { return <Wrap><Dashboard /></Wrap>; }
+export default function Home() { return <Dashboard />; }

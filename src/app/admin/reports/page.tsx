@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import Wrap from "@/components/wrap";
+
 import { useApp } from "@/lib/client";
 import { Page, card, Pills, Empty } from "@/components/ui";
 import { fmtPKR } from "@/lib/utils";
@@ -84,4 +84,4 @@ function Reports() {
     </Page>
   );
 }
-export default function ReportsPage() { return <Wrap><Reports /></Wrap>; }
+export default function ReportsPage() { return <Reports />; }

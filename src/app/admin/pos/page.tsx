@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import Wrap from "@/components/wrap";
+
 import { useApp } from "@/lib/client";
 import { Page, card, Pills, input, label, btnPrimary, btnGhost, Confirm, Empty } from "@/components/ui";
 import { fmtPKR } from "@/lib/utils";
@@ -208,4 +208,4 @@ function POS() {
     </Page>
   );
 }
-export default function POSPage() { return <Wrap><POS /></Wrap>; }
+export default function POSPage() { return <POS />; }

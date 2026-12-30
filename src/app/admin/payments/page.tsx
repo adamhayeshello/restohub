@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import Wrap from "@/components/wrap";
+
 import { useApp } from "@/lib/client";
 import { Page, card, Pill, Pills, Empty } from "@/components/ui";
 import { OrderDetail } from "@/components/orderbits";
@@ -58,4 +58,4 @@ function Payments() {
     </Page>
   );
 }
-export default function PaymentsPage() { return <Wrap><Payments /></Wrap>; }
+export default function PaymentsPage() { return <Payments />; }

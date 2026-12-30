@@ -1,6 +1,6 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import Wrap from "@/components/wrap";
+
 import { useApp } from "@/lib/client";
 import { Page, card, Empty, Modal, Confirm, input, label, btnPrimary, btnGhost, Pill } from "@/components/ui";
 import { MODULES, SENSITIVE_ACTIONS, ALL_PERMISSIONS } from "@/lib/permissions";
@@ -178,4 +178,4 @@ function Staff() {
     </Page>
   );
 }
-export default function StaffPage() { return <Wrap><Staff /></Wrap>; }
+export default function StaffPage() { return <Staff />; }

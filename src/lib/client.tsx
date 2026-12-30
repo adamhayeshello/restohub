@@ -1,5 +1,5 @@
 "use client";
-import { createContext, useContext, useCallback, useEffect, useState, ReactNode } from "react";
+import { createContext, useContext, useCallback, useEffect, useRef, useState, ReactNode } from "react";
 import { useRouter } from "next/navigation";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export type Data = any;
@@ -7,13 +7,20 @@ type Ctx = { data: Data | null; loading: boolean; error: string; refresh: () => 
 const AppCtx = createContext<Ctx | null>(null);
 export const useApp = () => { const c = useContext(AppCtx); if (!c) throw new Error("useApp outside provider"); return c; };
 
+/* Module-level bootstrap cache: survives provider remounts, so switching
+   admin tabs renders instantly from cache (no skeleton flash) while a
+   silent background refresh keeps data fresh. Skeleton = first load only. */
+let cachedData: Data | null = null;
+export function clearAppCache() { cachedData = null; }
+
 export function AppProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
-  const [data, setData] = useState<Data | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [data, setData] = useState<Data | null>(cachedData);
+  const [loading, setLoading] = useState(!cachedData);
   const [error, setError] = useState("");
   const [dark, setDarkState] = useState(false);
   const [toasts, setToasts] = useState<{ id: number; msg: string; ok: boolean }[]>([]);
+  const inFlight = useRef(false);
   const toast = useCallback((msg: string, ok = true) => {
     const id = Date.now() + Math.random();
     setToasts(t => [...t, { id, msg, ok }]);
@@ -22,13 +29,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const setDark = (d: boolean) => { setDarkState(d); document.documentElement.classList.toggle("dark", d); localStorage.setItem("rh-theme", d ? "dark" : "light"); };
   useEffect(() => { const d = localStorage.getItem("rh-theme") === "dark"; setDarkState(d); document.documentElement.classList.toggle("dark", d); }, []);
   const refresh = useCallback(async () => {
+    if (inFlight.current) return; // polls/navigation never pile up
+    inFlight.current = true;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000); // never hang on skeleton
     try {
-      const r = await fetch("/api/bootstrap", { cache: "no-store" });
-      if (r.status === 401) { router.replace("/admin/login"); return; }
+      const r = await fetch("/api/bootstrap", { cache: "no-store", signal: ctrl.signal });
+      if (r.status === 401) { clearAppCache(); setData(null); router.replace("/admin/login"); return; }
       if (!r.ok) throw new Error("Failed to load data");
-      setData(await r.json()); setError("");
-    } catch (e) { setError(e instanceof Error ? e.message : "Failed to load"); }
-    finally { setLoading(false); }
+      const j = await r.json();
+      cachedData = j; setData(j); setError("");
+    } catch (e) {
+      const msg = e instanceof Error && e.name === "AbortError"
+        ? "Loading timed out — please check your connection and retry."
+        : e instanceof Error ? e.message : "Failed to load";
+      setError(msg);
+    } finally { clearTimeout(timer); inFlight.current = false; setLoading(false); }
   }, [router]);
   useEffect(() => { refresh(); }, [refresh]);
   // Live updates: online orders / kitchen changes appear without manual refresh.
