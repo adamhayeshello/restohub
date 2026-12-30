@@ -13,12 +13,30 @@ export default function OrderPage() {
   const [address, setAddress] = useState(""); const [note, setNote] = useState("");
   const [placing, setPlacing] = useState(false); const [error, setError] = useState("");
   const [placed, setPlaced] = useState<any>(null);
+  const [recent, setRecent] = useState<any[]>([]);
 
   const load = useCallback(async () => {
     const r = await fetch("/api/public", { cache: "no-store" });
     if (r.ok) setData(await r.json());
   }, []);
   useEffect(() => { load(); }, [load]);
+
+  // Recent orders: only order IDs stored (never name/phone); shown until COMPLETED/CANCELLED
+  const ACTIVE = ["CONFIRMED", "PREPARING", "READY", "SERVED"];
+  const fetchRecent = useCallback(async () => {
+    let ids: string[] = [];
+    try { ids = JSON.parse(localStorage.getItem("rh-recent-orders") || "[]"); } catch { ids = []; }
+    if (!ids.length) { setRecent([]); return; }
+    const r = await fetch("/api/public?orderIds=" + ids.join(","), { cache: "no-store" });
+    if (!r.ok) return;
+    const j = await r.json();
+    const active = (j.orders || []).filter((o: any) => ACTIVE.includes(o.status));
+    const activeIds = active.map((o: any) => o.id);
+    if (activeIds.length !== ids.length) localStorage.setItem("rh-recent-orders", JSON.stringify(activeIds));
+    setRecent(active);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => { fetchRecent(); const t = setInterval(fetchRecent, 4000); return () => clearInterval(t); }, [fetchRecent]);
 
   // Live order tracking after placing
   useEffect(() => {
@@ -55,6 +73,11 @@ export default function OrderPage() {
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "Order failed");
       setPlaced({ orderId: j.orderId, number: j.number, total: j.total, status: "CONFIRMED" });
+      try {
+        const ids = JSON.parse(localStorage.getItem("rh-recent-orders") || "[]");
+        localStorage.setItem("rh-recent-orders", JSON.stringify([j.orderId, ...ids.filter((x: string) => x !== j.orderId)].slice(0, 5)));
+      } catch { /* storage unavailable */ }
+      fetchRecent();
       resetForm();
       load(); // refresh live table statuses for the next order
     } catch (e) { setError(e instanceof Error ? e.message : "Order failed"); }
@@ -77,6 +100,29 @@ export default function OrderPage() {
 
       <div className="max-w-6xl mx-auto px-4 py-6 grid lg:grid-cols-[1fr_360px] gap-6 items-start">
         <section>
+          {recent.length > 0 && (
+            <div className="mb-5">
+              <h2 className="font-serif text-2xl mb-3">Recent orders</h2>
+              <div className="space-y-3">
+                {recent.map((o: any) => (
+                  <article key={o.id} className="bg-[#2b1d12] text-[#f5ead9] rounded-2xl p-4 shadow-sm">
+                    <div className="flex flex-wrap justify-between gap-2">
+                      <b>{o.number}</b>
+                      <span className="rounded-full bg-[#c9a86a] text-[#2b1d12] px-3 py-1 text-xs font-semibold">{statusLabel[o.status] || o.status}</span>
+                    </div>
+                    <ul className="mt-2 text-sm space-y-1 opacity-90">
+                      {(o.items || []).map((i: any, k: number) => <li key={k} className="flex justify-between"><span>{i.quantity} × {i.name}</span><span>{rs(i.price * i.quantity)}</span></li>)}
+                    </ul>
+                    <p className="mt-2 text-sm flex flex-wrap justify-between gap-2">
+                      <span>{o.channel === "DINE_IN" ? `Dine in${o.tableName ? " · Table " + o.tableName : ""}` : o.channel === "DELIVERY" ? "Delivery" : "Takeaway"}{o.createdAt ? " · " + new Date(o.createdAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}</span>
+                      <b>Total {rs(o.total)}</b>
+                    </p>
+                  </article>
+                ))}
+              </div>
+              <p className="mt-2 text-xs text-[#8a7a5f]">Your order stays here until it is complete.</p>
+            </div>
+          )}
           <div className="flex gap-2 overflow-x-auto pb-2 -mx-1 px-1">
             {["All", ...data.categories.map((c: any) => c.name)].map((c: string) => (
               <button key={c} onClick={() => setCat(c)}

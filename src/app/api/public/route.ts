@@ -7,11 +7,23 @@ import { ensureSeed } from "@/lib/seed";
 // Public customer ordering API — same database as the staff dashboard.
 export async function GET(req: NextRequest) {
   await ensureSeed();
+  // Safe public order tracking: only order facts, never customer name/phone.
+  const safeOrder = (o: any) => ({ id: o.id, number: o.number, status: o.status, paymentStatus: o.paymentStatus, total: o.total, channel: o.channel, tableName: o.table?.name || null, createdAt: o.createdAt, items: o.items.map((i: any) => ({ name: i.nameSnapshot, quantity: i.quantity, price: i.priceSnapshot, status: i.status })) });
+  const orderIds = req.nextUrl.searchParams.get("orderIds");
+  if (orderIds) {
+    const ids = orderIds.split(",").filter(Boolean).slice(0, 5);
+    const orders = [];
+    for (const id of ids) {
+      const o = await db.order.findUnique({ where: { id }, include: { items: true, table: true } });
+      if (o) orders.push(safeOrder(o));
+    }
+    return NextResponse.json({ orders });
+  }
   const orderId = req.nextUrl.searchParams.get("orderId");
   if (orderId) {
     const o = await db.order.findUnique({ where: { id: orderId }, include: { items: true, table: true } });
     if (!o) return NextResponse.json({ error: "Order not found" }, { status: 404 });
-    return NextResponse.json({ order: { id: o.id, number: o.number, status: o.status, paymentStatus: o.paymentStatus, total: o.total, channel: o.channel, tableName: o.table?.name || null, items: o.items.map((i: any) => ({ name: i.nameSnapshot, quantity: i.quantity, price: i.priceSnapshot, status: i.status })) } });
+    return NextResponse.json({ order: safeOrder(o) });
   }
   const [setting, categories, menuItems, tables] = await Promise.all([
     db.setting.findUnique({ where: { restaurantId: RID } }),
