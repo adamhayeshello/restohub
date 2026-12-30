@@ -24,7 +24,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(async () => {
     try {
       const r = await fetch("/api/bootstrap", { cache: "no-store" });
-      if (r.status === 401) { router.replace("/login"); return; }
+      if (r.status === 401) { router.replace("/admin/login"); return; }
       if (!r.ok) throw new Error("Failed to load data");
       setData(await r.json()); setError("");
     } catch (e) { setError(e instanceof Error ? e.message : "Failed to load"); }
@@ -51,9 +51,3 @@ export function AppProvider({ children }: { children: ReactNode }) {
     </AppCtx.Provider>
   );
 }
-export const ROLE_ACCESS: Record<string, string[]> = {
-  OWNER: ["dashboard","pos","orders","kitchen","menu","tables","customers","inventory","staff","payments","reports","notifications","settings"],
-  MANAGER: ["dashboard","pos","orders","kitchen","menu","tables","customers","inventory","staff","payments","reports","notifications","settings"],
-  CASHIER: ["dashboard","pos","orders","tables","customers","payments","notifications"],
-  KITCHEN: ["kitchen","orders","notifications"],
-};

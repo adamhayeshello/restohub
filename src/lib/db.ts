@@ -12,7 +12,7 @@ const BLOB_PATH = "restohub/db.json";
 const useBlob = () => !!process.env.BLOB_READ_WRITE_TOKEN;
 type Row = Record<string, any>;
 type Store = Record<string, Row[]>;
-const TABLES = ["meta","restaurant","branch","user","staff","category","menuItem","inventoryItem","recipeIngredient","diningTable","customer","order","orderItem","payment","notification","setting","activityLog"];
+const TABLES = ["meta","role","restaurant","branch","user","staff","category","menuItem","inventoryItem","recipeIngredient","diningTable","customer","order","orderItem","payment","notification","setting","activityLog"];
 const RELATIONS: Record<string, Record<string, { table: string; fk: string; many?: boolean }>> = {
   category: { items: { table: "menuItem", fk: "categoryId", many: true } },
   menuItem: { category: { table: "category", fk: "categoryId" }, recipe: { table: "recipeIngredient", fk: "menuItemId", many: true } },
@@ -23,6 +23,8 @@ const RELATIONS: Record<string, Record<string, { table: string; fk: string; many
   order: { items: { table: "orderItem", fk: "orderId", many: true }, payments: { table: "payment", fk: "orderId", many: true }, table: { table: "diningTable", fk: "tableId" }, customer: { table: "customer", fk: "customerId" } },
   orderItem: { order: { table: "order", fk: "orderId" } },
   payment: { order: { table: "order", fk: "orderId" } },
+  user: { roleRef: { table: "role", fk: "roleId" } },
+  staff: { roleRef: { table: "role", fk: "roleId" } },
 };
 let store: Store | null = null;
 let loadedAt = 0;

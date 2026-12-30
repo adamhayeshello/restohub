@@ -19,5 +19,6 @@ export async function POST(req: NextRequest) {
   if (!u || !u.isActive || !(await bcrypt.compare(parsed.data.password, u.passwordHash)))
     return NextResponse.json({ error: "Invalid email or password." }, { status: 401 });
   await setSession(u.id);
-  return NextResponse.json({ ok: true, user: { id: u.id, name: u.name, email: u.email, role: u.role } });
+  const sessionUser = await currentUser();
+  return NextResponse.json({ ok: true, user: sessionUser });
 }

@@ -1,0 +1,82 @@
+"use client";
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import Wrap from "@/components/wrap";
+import { useApp } from "@/lib/client";
+import { Page, card, Pills, Empty } from "@/components/ui";
+import { fmtPKR } from "@/lib/utils";
+import { useMemo, useState } from "react";
+import CountUp from "@/components/reactbits/CountUp";
+import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell } from "recharts";
+
+function Reports() {
+  const { data } = useApp();
+  const [range, setRange] = useState("Last 7 Days");
+  const days = range === "Today" ? 1 : range === "Last 7 Days" ? 7 : 30;
+  const since = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (days - 1)); return d; }, [days]);
+  const orders = (data?.orders || []).filter((o: any) => o.status !== "CANCELLED" && new Date(o.createdAt) >= since);
+  const sales = orders.reduce((s: number, o: any) => s + o.total, 0);
+  const collected = (data?.payments || []).filter((p: any) => new Date(p.createdAt) >= since).reduce((s: number, p: any) => s + (p.isRefund ? -p.amount : p.amount), 0);
+  const daily = Array.from({ length: days }, (_, i) => {
+    const d = new Date(since); d.setDate(d.getDate() + i);
+    return { label: days === 1 ? "Today" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }),
+      sales: orders.filter((o: any) => new Date(o.createdAt).toDateString() === d.toDateString()).reduce((s: number, o: any) => s + o.total, 0) };
+  });
+  const topItems = useMemo(() => {
+    const map: Record<string, { name: string; qty: number; revenue: number }> = {};
+    for (const o of orders) for (const it of o.items) { map[it.nameSnapshot] ??= { name: it.nameSnapshot, qty: 0, revenue: 0 }; map[it.nameSnapshot].qty += it.quantity; map[it.nameSnapshot].revenue += it.priceSnapshot * it.quantity; }
+    return Object.values(map).sort((a, b) => b.revenue - a.revenue).slice(0, 8);
+  }, [orders]);
+  const payMix = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const p of (data?.payments || []).filter((x: any) => new Date(x.createdAt) >= since && !x.isRefund)) map[p.method] = (map[p.method] || 0) + p.amount;
+    return Object.entries(map).map(([name, value]) => ({ name, value }));
+  }, [data, since]);
+  const channels = ["DINE_IN", "TAKEAWAY"].map(c => ({ name: c === "DINE_IN" ? "Dine-in" : "Takeaway", value: orders.filter((o: any) => o.channel === c).reduce((s: number, o: any) => s + o.total, 0), count: orders.filter((o: any) => o.channel === c).length }));
+  const colors = ["#d97706", "#059669", "#2563eb", "#9333ea"];
+  return (
+    <Page title="Reports" sub="Sales, top items and payment mix from real local data"
+      actions={<Pills options={["Today", "Last 7 Days", "Last 30 Days"]} value={range} onChange={setRange} />}>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {[["Total Sales", sales, "Rs. "], ["Collected", collected, "Rs. "], ["Orders", orders.length, ""], ["Avg Order Value", orders.length ? Math.round(sales / orders.length) : 0, "Rs. "]].map(([k, v, p]: any) => (
+          <div key={k} className={`${card} p-5`}><p className="text-xs font-bold uppercase tracking-wide opacity-60">{k}</p>
+            <p className="mt-2 text-3xl font-extrabold"><CountUp to={v} prefix={p} /></p></div>
+        ))}
+      </div>
+      <div className="mt-4 grid gap-4 xl:grid-cols-3">
+        <div className={`${card} p-5 xl:col-span-2`}>
+          <h2 className="mb-3 font-bold">Daily Sales</h2>
+          <div className="h-64"><ResponsiveContainer width="100%" height="100%">
+            <BarChart data={daily}><XAxis dataKey="label" tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} />
+              <Tooltip formatter={(v: any) => fmtPKR(Number(v))} /><Bar dataKey="sales" fill="#d97706" radius={[6, 6, 0, 0]} animationDuration={900} /></BarChart>
+          </ResponsiveContainer></div>
+          <div className="mt-3 grid grid-cols-2 gap-3">
+            {channels.map(c => <div key={c.name} className="rounded-2xl bg-amber-50 dark:bg-white/5 p-4"><p className="text-sm opacity-70">{c.name}</p><b className="text-lg">{fmtPKR(c.value)}</b><p className="text-xs opacity-60">{c.count} orders</p></div>)}
+          </div>
+        </div>
+        <div className={`${card} p-5`}>
+          <h2 className="mb-3 font-bold">Payment Mix</h2>
+          {payMix.length === 0 ? <Empty title="No payments" body="Payments in this range will appear here." /> : (
+            <>
+              <div className="h-48"><ResponsiveContainer width="100%" height="100%">
+                <PieChart><Pie data={payMix} dataKey="value" innerRadius={50} outerRadius={76} paddingAngle={2} animationDuration={900}>
+                  {payMix.map((_, i) => <Cell key={i} fill={colors[i % colors.length]} />)}</Pie>
+                  <Tooltip formatter={(v: any) => fmtPKR(Number(v))} /></PieChart>
+              </ResponsiveContainer></div>
+              {payMix.map((p, i) => <div key={p.name} className="flex justify-between py-1 text-sm"><span className="flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full" style={{ background: colors[i % colors.length] }} />{p.name}</span><b>{fmtPKR(p.value)}</b></div>)}
+            </>
+          )}
+        </div>
+      </div>
+      <div className={`${card} mt-4 p-5`}>
+        <h2 className="mb-3 font-bold">Top Items</h2>
+        {topItems.length === 0 ? <p className="text-sm opacity-60">No sales in this range.</p> : (
+          <div className="overflow-x-auto"><table className="w-full min-w-[480px] text-sm">
+            <thead><tr className="border-b border-amber-900/10 dark:border-white/10 text-left text-xs uppercase tracking-wide opacity-60"><th className="py-2">#</th><th>Item</th><th>Qty Sold</th><th>Revenue</th></tr></thead>
+            <tbody>{topItems.map((t, i) => <tr key={t.name} className="border-b border-amber-900/5 dark:border-white/5"><td className="py-2.5 font-bold text-amber-600">{i + 1}</td><td className="font-semibold">{t.name}</td><td>{t.qty}</td><td><b>{fmtPKR(t.revenue)}</b></td></tr>)}</tbody>
+          </table></div>
+        )}
+      </div>
+    </Page>
+  );
+}
+export default function ReportsPage() { return <Wrap><Reports /></Wrap>; }

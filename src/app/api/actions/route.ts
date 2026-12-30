@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { db, RID, money, withBatch } from "@/lib/db";
 import { ensureSeed } from "@/lib/seed";
-import { currentUser, canAccess } from "@/lib/auth";
+import { currentUser, hasModule, hasAction } from "@/lib/auth";
+import bcrypt from "bcryptjs";
+import { sanitizePermissions } from "@/lib/permissions";
 import { estimateTimes, autoCompleteDue } from "@/lib/timing";
 
 const err = (m: string, s = 400) => NextResponse.json({ error: m }, { status: s });
@@ -42,7 +44,8 @@ async function handlePost(req: NextRequest) {
   const user = await currentUser();
   if (!user) return err("Not signed in", 401);
   const { action, payload = {} } = await req.json().catch(() => ({}));
-  const need = (key: string) => canAccess(user.role, key);
+  const need = (key: string) => hasModule(user, key);
+  const can = (key: string) => hasAction(user, key);
   try {
     switch (action) {
       case "createOrder": {
@@ -61,6 +64,7 @@ async function handlePost(req: NextRequest) {
         const subtotal = money(p.items.reduce((s, i) => s + byId[i.menuItemId].price * i.quantity, 0));
         let discountAmount = p.discountType === "PERCENT" ? subtotal * Math.min(100, p.discountValue) / 100 : p.discountType === "FIXED" ? p.discountValue : 0;
         discountAmount = money(Math.min(subtotal, discountAmount));
+        if (discountAmount > 0 && !can("discount")) return err("Your role cannot give discounts.", 403);
         const taxRate = setting?.taxEnabled ? setting.taxRate : 0;
         const taxAmount = money((subtotal - discountAmount) * taxRate / 100);
         const serviceCharge = money((subtotal - discountAmount) * (setting?.serviceChargeRate || 0) / 100);
@@ -121,6 +125,7 @@ async function handlePost(req: NextRequest) {
       }
       case "cancelOrder": {
         if (!need("orders")) return err("Not allowed.", 403);
+        if (!can("cancelOrder")) return err("Your role cannot cancel orders.", 403);
         const o = await db.order.findUnique({ where: { id: payload.orderId } });
         if (!o) return err("Order not found.", 404);
         if (["READY", "SERVED", "COMPLETED", "CANCELLED"].includes(o.status)) return err("This order cannot be cancelled now. Use a refund instead.");
@@ -142,7 +147,7 @@ async function handlePost(req: NextRequest) {
         const o = await db.order.findUnique({ where: { id: p.orderId } });
         if (!o) return err("Order not found.", 404);
         if (p.isRefund) {
-          if (!["OWNER", "MANAGER"].includes(user.role)) return err("Only Owner/Manager can record refunds.", 403);
+          if (!can("refund")) return err("Your role cannot record refunds.", 403);
           if (!p.reason) return err("Refund reason is required.");
           if (p.amount > o.paidAmount) return err("Refund cannot exceed paid amount.");
         } else if (p.amount > money(o.total - o.paidAmount) + 0.01) return err("Amount exceeds balance Rs. " + Math.round(o.total - o.paidAmount).toLocaleString());
@@ -156,6 +161,7 @@ async function handlePost(req: NextRequest) {
       }
       case "saveCategory": {
         if (!need("menu")) return err("Not allowed.", 403);
+        if (!can("menuEdit")) return err("Your role cannot edit the menu or prices.", 403);
         const p = z.object({ id: z.string().optional(), name: z.string().min(1) }).parse(payload);
         const c = p.id ? await db.category.update({ where: { id: p.id }, data: { name: p.name } })
           : await db.category.create({ data: { restaurantId: RID, name: p.name, sortOrder: await db.category.count({ where: { restaurantId: RID } }) } });
@@ -163,11 +169,13 @@ async function handlePost(req: NextRequest) {
       }
       case "deleteCategory": {
         if (!need("menu")) return err("Not allowed.", 403);
+        if (!can("menuEdit")) return err("Your role cannot edit the menu or prices.", 403);
         await db.category.update({ where: { id: payload.id }, data: { isActive: false } });
         return NextResponse.json({ ok: true });
       }
       case "saveMenuItem": {
         if (!need("menu")) return err("Not allowed.", 403);
+        if (!can("menuEdit")) return err("Your role cannot edit the menu or prices.", 403);
         const p = z.object({ id: z.string().optional(), name: z.string().min(1), categoryId: z.string(), price: z.number().min(0), station: z.string(), dietaryTags: z.string().default(""), prepMinutes: z.number().int().min(1).default(10), description: z.string().optional(), isAvailable: z.boolean().default(true),
           recipe: z.array(z.object({ inventoryItemId: z.string(), quantity: z.number().positive() })).default([]) }).parse(payload);
         const data = { restaurantId: RID, name: p.name, categoryId: p.categoryId, price: p.price, station: p.station, dietaryTags: p.dietaryTags, prepMinutes: p.prepMinutes, description: p.description || null, isAvailable: p.isAvailable };
@@ -179,6 +187,7 @@ async function handlePost(req: NextRequest) {
       }
       case "toggleItemAvailability": {
         if (!need("menu")) return err("Not allowed.", 403);
+        if (!can("menuEdit")) return err("Your role cannot edit the menu or prices.", 403);
         const m = await db.menuItem.findUnique({ where: { id: payload.id } });
         if (!m) return err("Item not found.", 404);
         await db.menuItem.update({ where: { id: m.id }, data: { isAvailable: !m.isAvailable } });
@@ -186,6 +195,7 @@ async function handlePost(req: NextRequest) {
       }
       case "deleteMenuItem": {
         if (!need("menu")) return err("Not allowed.", 403);
+        if (!can("menuEdit")) return err("Your role cannot edit the menu or prices.", 403);
         await db.menuItem.update({ where: { id: payload.id }, data: { isActive: false } });
         return NextResponse.json({ ok: true });
       }
@@ -242,14 +252,69 @@ async function handlePost(req: NextRequest) {
       }
       case "saveStaff": {
         if (!need("staff")) return err("Not allowed.", 403);
-        const p = z.object({ id: z.string().optional(), name: z.string().min(1), role: z.string(), phone: z.string().optional(), status: z.string().default("ACTIVE") }).parse(payload);
-        const s = p.id ? await db.staff.update({ where: { id: p.id }, data: { name: p.name, role: p.role, phone: p.phone || null, status: p.status } })
-          : await db.staff.create({ data: { restaurantId: RID, name: p.name, role: p.role, phone: p.phone || null, status: p.status } });
+        const p = z.object({ id: z.string().optional(), name: z.string().min(1), role: z.string().optional(), roleId: z.string().nullable().optional(), phone: z.string().optional(), status: z.string().default("ACTIVE"),
+          email: z.string().trim().optional(), password: z.string().optional() }).parse(payload);
+        let roleRow: any = null;
+        if (p.roleId) { roleRow = await db.role.findUnique({ where: { id: p.roleId } }); if (!roleRow) return err("Selected role no longer exists."); }
+        const roleName = roleRow ? roleRow.name : (p.role || "Staff");
+        const existing = p.id ? await db.staff.findUnique({ where: { id: p.id } }) : null;
+        const s = p.id ? await db.staff.update({ where: { id: p.id }, data: { name: p.name, role: roleName, roleId: p.roleId || null, phone: p.phone || null, status: p.status } })
+          : await db.staff.create({ data: { restaurantId: RID, name: p.name, role: roleName, roleId: p.roleId || null, phone: p.phone || null, status: p.status } });
+        // Optional login account linked to this staff member
+        if (p.email) {
+          const email = p.email.toLowerCase().trim();
+          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return err("Enter a valid login email.");
+          let acct = existing?.userId ? await db.user.findUnique({ where: { id: existing.userId } }) : await db.user.findUnique({ where: { email } });
+          if (acct && existing?.userId && acct.id !== existing.userId) return err("That email already belongs to another account.");
+          if (!acct) {
+            if (!p.password || p.password.length < 6) return err("Set a login password (at least 6 characters) for the new account.");
+            acct = await db.user.create({ data: { restaurantId: RID, name: p.name, email, role: roleRow?.key || "CUSTOM", roleId: p.roleId || null, passwordHash: await bcrypt.hash(p.password, 10) } });
+          } else {
+            const data: any = { name: p.name, email, roleId: p.roleId || null, isActive: p.status === "ACTIVE" };
+            if (p.password) { if (p.password.length < 6) return err("Password must be at least 6 characters."); data.passwordHash = await bcrypt.hash(p.password, 10); }
+            acct = await db.user.update({ where: { id: acct.id }, data });
+          }
+          await db.staff.update({ where: { id: s.id }, data: { userId: acct.id, email } });
+        }
+        await log(user.name, "STAFF_SAVED", p.name + " — " + roleName);
         return NextResponse.json({ ok: true, id: s.id });
+      }
+      case "saveRole": {
+        if (!user.isSuperAdmin) return err("Only Super Admin can manage roles.", 403);
+        const p = z.object({ id: z.string().optional(), name: z.string().min(1), description: z.string().optional(),
+          permissions: z.object({ modules: z.array(z.string()).default([]), actions: z.array(z.string()).default([]) }) }).parse(payload);
+        const perms = sanitizePermissions(p.permissions);
+        if (p.id) {
+          const existing = await db.role.findUnique({ where: { id: p.id } });
+          if (!existing) return err("Role not found.", 404);
+          if (existing.key === "SUPER_ADMIN") return err("Super Admin always has full access and cannot be restricted.", 403);
+          const r = await db.role.update({ where: { id: p.id }, data: { name: p.name, description: p.description || null, permissions: perms } });
+          await log(user.name, "ROLE_UPDATED", p.name);
+          return NextResponse.json({ ok: true, id: r.id });
+        }
+        const dupe = await db.role.findMany({ where: { restaurantId: RID, name: p.name } });
+        if (dupe.length) return err("A role with this name already exists.");
+        const r = await db.role.create({ data: { restaurantId: RID, key: "CUSTOM_" + Date.now().toString(36).toUpperCase(), name: p.name, description: p.description || null, permissions: perms, isSystem: false } });
+        await log(user.name, "ROLE_CREATED", p.name);
+        return NextResponse.json({ ok: true, id: r.id });
+      }
+      case "deleteRole": {
+        if (!user.isSuperAdmin) return err("Only Super Admin can manage roles.", 403);
+        const role = await db.role.findUnique({ where: { id: payload.id } });
+        if (!role) return err("Role not found.", 404);
+        if (role.key === "SUPER_ADMIN" || role.isSystem) return err("System roles cannot be deleted.", 403);
+        const assigned = await db.user.count({ where: { roleId: role.id } });
+        if (assigned > 0) return err("This role is assigned to " + assigned + " login account(s). Reassign them first.");
+        await db.staff.updateMany({ where: { roleId: role.id }, data: { roleId: null } });
+        await db.role.delete({ where: { id: role.id } });
+        await log(user.name, "ROLE_DELETED", role.name);
+        return NextResponse.json({ ok: true });
       }
       case "deleteStaff": {
         if (!need("staff")) return err("Not allowed.", 403);
+        const st = await db.staff.findUnique({ where: { id: payload.id } });
         await db.staff.update({ where: { id: payload.id }, data: { status: "INACTIVE" } });
+        if (st?.userId) await db.user.update({ where: { id: st.userId }, data: { isActive: false } }).catch(() => null);
         return NextResponse.json({ ok: true });
       }
       case "saveSettings": {
@@ -260,10 +325,12 @@ async function handlePost(req: NextRequest) {
         return NextResponse.json({ ok: true });
       }
       case "markNotificationsRead": {
+        if (!need("notifications")) return err("Not allowed.", 403);
         await db.notification.updateMany({ where: { restaurantId: RID, isRead: false }, data: { isRead: true } });
         return NextResponse.json({ ok: true });
       }
       case "markNotificationRead": {
+        if (!need("notifications")) return err("Not allowed.", 403);
         const p = z.object({ id: z.string().min(1) }).parse(payload);
         await db.notification.updateMany({ where: { id: p.id, restaurantId: RID }, data: { isRead: true } });
         return NextResponse.json({ ok: true });

@@ -3,23 +3,23 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState, ReactNode } from "react";
 import { LayoutDashboard, MonitorSmartphone, ReceiptText, ChefHat, BookOpen, LayoutGrid, Users, Boxes, UserCog, CreditCard, BarChart3, Bell, Settings, Menu, X, Search, Moon, Sun, LogOut, UtensilsCrossed } from "lucide-react";
-import { useApp, ROLE_ACCESS } from "@/lib/client";
+import { useApp } from "@/lib/client";
 import { Loading } from "./ui";
 
 export const NAV = [
-  { key: "dashboard", label: "Dashboard", href: "/", icon: LayoutDashboard },
-  { key: "pos", label: "Point of Sale", href: "/pos", icon: MonitorSmartphone },
-  { key: "orders", label: "Orders", href: "/orders", icon: ReceiptText },
-  { key: "kitchen", label: "Kitchen Display", href: "/kitchen", icon: ChefHat },
-  { key: "menu", label: "Menu", href: "/menu", icon: BookOpen },
-  { key: "tables", label: "Tables & Floor", href: "/tables", icon: LayoutGrid },
-  { key: "customers", label: "Customers", href: "/customers", icon: Users },
-  { key: "inventory", label: "Inventory", href: "/inventory", icon: Boxes },
-  { key: "staff", label: "Staff", href: "/staff", icon: UserCog },
-  { key: "payments", label: "Payments", href: "/payments", icon: CreditCard },
-  { key: "reports", label: "Reports", href: "/reports", icon: BarChart3 },
-  { key: "notifications", label: "Notifications", href: "/notifications", icon: Bell },
-  { key: "settings", label: "Settings", href: "/settings", icon: Settings },
+  { key: "dashboard", label: "Dashboard", href: "/admin", icon: LayoutDashboard },
+  { key: "pos", label: "Point of Sale", href: "/admin/pos", icon: MonitorSmartphone },
+  { key: "orders", label: "Orders", href: "/admin/orders", icon: ReceiptText },
+  { key: "kitchen", label: "Kitchen Display", href: "/admin/kitchen", icon: ChefHat },
+  { key: "menu", label: "Menu", href: "/admin/menu", icon: BookOpen },
+  { key: "tables", label: "Tables & Floor", href: "/admin/tables", icon: LayoutGrid },
+  { key: "customers", label: "Customers", href: "/admin/customers", icon: Users },
+  { key: "inventory", label: "Inventory", href: "/admin/inventory", icon: Boxes },
+  { key: "staff", label: "Staff", href: "/admin/staff", icon: UserCog },
+  { key: "payments", label: "Payments", href: "/admin/payments", icon: CreditCard },
+  { key: "reports", label: "Reports", href: "/admin/reports", icon: BarChart3 },
+  { key: "notifications", label: "Notifications", href: "/admin/notifications", icon: Bell },
+  { key: "settings", label: "Settings", href: "/admin/settings", icon: Settings },
 ];
 
 export default function Shell({ children }: { children: ReactNode }) {
@@ -36,17 +36,17 @@ export default function Shell({ children }: { children: ReactNode }) {
     </div>
   );
   const user = data?.user;
-  const allowed = ROLE_ACCESS[user?.role || ""] || [];
+  const allowed: string[] = user?.isSuperAdmin ? NAV.map(n => n.key) : (user?.permissions?.modules || []);
   const nav = NAV.filter(n => allowed.includes(n.key));
   const unread = (data?.notifications || []).filter((n: { isRead: boolean }) => !n.isRead).length;
   const currentKey = NAV.find(n => n.href === pathname)?.key;
   const denied = currentKey && !allowed.includes(currentKey);
   const searchResults = q.trim() ? [
     ...nav.filter(n => n.label.toLowerCase().includes(q.toLowerCase())).map(n => ({ label: n.label, href: n.href, kind: "Screen" })),
-    ...(data?.orders || []).filter((o: { number: string }) => o.number.toLowerCase().includes(q.toLowerCase())).slice(0, 4).map((o: { number: string }) => ({ label: o.number, href: "/orders", kind: "Order" })),
-    ...(data?.menuItems || []).filter((m: { name: string }) => m.name.toLowerCase().includes(q.toLowerCase())).slice(0, 4).map((m: { name: string }) => ({ label: m.name, href: "/menu", kind: "Menu item" })),
+    ...(data?.orders || []).filter((o: { number: string }) => o.number.toLowerCase().includes(q.toLowerCase())).slice(0, 4).map((o: { number: string }) => ({ label: o.number, href: "/admin/orders", kind: "Order" })),
+    ...(data?.menuItems || []).filter((m: { name: string }) => m.name.toLowerCase().includes(q.toLowerCase())).slice(0, 4).map((m: { name: string }) => ({ label: m.name, href: "/admin/menu", kind: "Menu item" })),
   ] : [];
-  const logout = async () => { await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "logout" }) }); router.replace("/login"); };
+  const logout = async () => { await fetch("/api/auth", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "logout" }) }); router.replace("/admin/login"); };
   const sidebar = (
     <div className="flex h-full flex-col bg-[#221610] text-amber-50">
       <div className="flex items-center gap-3 px-5 py-5">
@@ -91,7 +91,7 @@ export default function Shell({ children }: { children: ReactNode }) {
             )}
           </div>
           <button onClick={() => setDark(!dark)} className="rounded-full border border-amber-900/15 dark:border-white/15 p-2" aria-label="Toggle theme">{dark ? <Sun size={17} /> : <Moon size={17} />}</button>
-          <Link href="/notifications" className="relative rounded-full border border-amber-900/15 dark:border-white/15 p-2" aria-label="Notifications">
+          <Link href="/admin/notifications" className="relative rounded-full border border-amber-900/15 dark:border-white/15 p-2" aria-label="Notifications">
             <Bell size={17} />{unread > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-red-500 px-1.5 text-[10px] font-bold text-white">{unread}</span>}
           </Link>
         </header>
@@ -99,7 +99,7 @@ export default function Shell({ children }: { children: ReactNode }) {
           {denied ? (
             <div className="mx-auto max-w-lg p-10 text-center">
               <p className="text-xl font-bold">Access denied</p>
-              <p className="mt-2 text-sm opacity-70">Your role ({user?.role}) cannot open this screen. Use the sidebar to go to your screens.</p>
+              <p className="mt-2 text-sm opacity-70">Your role ({user?.role}) does not have access to this screen. Use the sidebar to go to your screens.</p>
             </div>
           ) : children}
         </main>

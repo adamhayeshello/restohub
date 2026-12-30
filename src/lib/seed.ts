@@ -1,5 +1,6 @@
 import bcrypt from "bcryptjs";
 import { db, RID, withBatch } from "./db";
+import { SYSTEM_ROLES, LEGACY_ROLE_MAP } from "./permissions";
 
 // Fresh-system seed only: the 4 role login accounts + default settings.
 // No menu, orders, customers, staff, inventory or notifications —
@@ -12,7 +13,7 @@ const ACCOUNTS = [
   { name: "Ali Cashier", email: "cashier@restohub.local", password: "cashier123", role: "CASHIER" },
   { name: "Usman Kitchen", email: "kitchen@restohub.local", password: "kitchen123", role: "KITCHEN" },
 ];
-const SEED_VERSION = 6;
+const SEED_VERSION = 7;
 const CONTENT_TABLES = [
   "orderItem", "payment", "order", "recipeIngredient", "menuItem", "category",
   "inventoryItem", "diningTable", "customer", "staff", "notification", "activityLog",
@@ -57,7 +58,8 @@ async function init() {
       await ensureAccounts();
       await ensureTables();
       await ensureMenu();
-      await fillStockRandom();
+      if (again.version < 6) await fillStockRandom();
+      await ensureRoles();
     } else if (restaurant) {
       // One-time reset of the old demo dataset: wipe all content,
       // keep only the owner account, restore fresh default settings.
@@ -69,6 +71,7 @@ async function init() {
       await ensureTables();
       await ensureMenu();
       await fillStockRandom();
+      await ensureRoles();
       await db.restaurant.update({ where: { id: RID }, data: { name: "RestoHub", currency: "PKR" } });
       const branches = await db.branch.findMany({ where: { restaurantId: RID } });
       if (branches.length === 0) await db.branch.create({ data: { restaurantId: RID, name: "Main Branch", isMain: true } });
@@ -85,6 +88,7 @@ async function init() {
       await ensureTables();
       await ensureMenu();
       await fillStockRandom();
+      await ensureRoles();
     }
     if (again) await db.meta.update({ where: { id: "seed" }, data: { version: SEED_VERSION } });
     else await db.meta.create({ data: { id: "seed", version: SEED_VERSION } });
@@ -181,5 +185,30 @@ async function fillStockRandom() {
     const data: Record<string, number> = { stockQty: qty };
     if (!item.reorderLevel) data.reorderLevel = Math.max(1, Math.round(qty * 0.2));
     await db.inventoryItem.update({ where: { id: item.id }, data });
+  }
+}
+
+async function ensureRoles() {
+  // Seed v7: roles & permissions. Creates system roles once, maps existing
+  // accounts (Owner->Super Admin, Manager->Admin, Cashier, Kitchen) by
+  // roleId without touching credentials or any content data. Custom roles
+  // and edited permissions are never overwritten on later migrations.
+  const byKey: Record<string, any> = {};
+  for (const def of SYSTEM_ROLES) {
+    let row = await db.role.findUnique({ where: { key: def.key } });
+    if (!row) row = await db.role.create({ data: { restaurantId: RID, key: def.key, name: def.name, description: def.description, permissions: def.permissions, isSystem: true } });
+    byKey[def.key] = row;
+  }
+  const users = await db.user.findMany({ where: { restaurantId: RID } });
+  for (const u of users) {
+    if (u.roleId) continue;
+    const role = byKey[LEGACY_ROLE_MAP[u.role] || "CASHIER"];
+    if (role) await db.user.update({ where: { id: u.id }, data: { roleId: role.id } });
+  }
+  const staff = await db.staff.findMany({ where: { restaurantId: RID } });
+  for (const st of staff) {
+    if (st.roleId) continue;
+    const role = byKey[LEGACY_ROLE_MAP[st.role] || ""];
+    if (role) await db.staff.update({ where: { id: st.id }, data: { roleId: role.id } });
   }
 }

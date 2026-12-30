@@ -1,15 +1,17 @@
 import { NextResponse } from "next/server";
 import { db, RID } from "@/lib/db";
 import { ensureSeed } from "@/lib/seed";
-import { currentUser } from "@/lib/auth";
+import { currentUser, hasModule } from "@/lib/auth";
 import { autoCompleteDue } from "@/lib/timing";
 export async function GET() {
   await ensureSeed();
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
   await autoCompleteDue();
-  const [setting, categories, menuItems, tables, customers, inventory, staff, orders, payments, notifications, activity] = await Promise.all([
+  const [setting, roles, users, categories, menuItems, tables, customers, inventory, staff, orders, payments, notifications, activity] = await Promise.all([
     db.setting.findUnique({ where: { restaurantId: RID } }),
+    db.role.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "asc" } }),
+    db.user.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }),
     db.category.findMany({ where: { restaurantId: RID, isActive: true }, orderBy: { sortOrder: "asc" } }),
     db.menuItem.findMany({ where: { restaurantId: RID, isActive: true }, include: { category: true, recipe: { include: { inventoryItem: true } } }, orderBy: { name: "asc" } }),
     db.diningTable.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }),
@@ -21,5 +23,6 @@ export async function GET() {
     db.notification.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 100 }),
     db.activityLog.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 30 }),
   ]);
-  return NextResponse.json({ user, setting, categories, menuItems, tables, customers, inventory, staff, orders, payments, notifications, activity });
+  const safeUsers = hasModule(user, "staff") ? users.map((u: any) => ({ id: u.id, name: u.name, email: u.email, roleId: u.roleId || null, isActive: u.isActive })) : [];
+  return NextResponse.json({ user, setting, roles, users: safeUsers, categories, menuItems, tables, customers, inventory, staff, orders, payments, notifications, activity });
 }

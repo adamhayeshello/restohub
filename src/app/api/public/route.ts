@@ -10,7 +10,13 @@ export async function GET(req: NextRequest) {
   await ensureSeed();
   await autoCompleteDue();
   // Safe public order tracking: only order facts, never customer name/phone.
-  const safeOrder = (o: any) => ({ id: o.id, number: o.number, status: o.status, paymentStatus: o.paymentStatus, total: o.total, channel: o.channel, tableName: o.table?.name || null, createdAt: o.createdAt, estimatedReadyAt: o.estimatedReadyAt || null, estimatedCompleteAt: o.estimatedCompleteAt || null, estimatedMinutes: o.estimatedMinutes || null, items: o.items.map((i: any) => ({ name: i.nameSnapshot, quantity: i.quantity, price: i.priceSnapshot, status: i.status })) });
+  const safeOrder = (o: any) => ({ id: o.id, number: o.number, status: o.status, paymentStatus: o.paymentStatus, total: o.total, subtotal: o.subtotal, paidAmount: o.paidAmount || 0,
+    balanceDue: Math.max(0, money(o.total - (o.paidAmount || 0))), overpaidAmount: Math.max(0, money((o.paidAmount || 0) - o.total)),
+    channel: o.channel, tableId: o.tableId || null, tableName: o.table?.name || null,
+    note: o.channel === "DELIVERY" ? null : (o.note || null),
+    editable: ["CONFIRMED", "PREPARING"].includes(o.status), itemsEditable: o.status === "CONFIRMED",
+    createdAt: o.createdAt, estimatedReadyAt: o.estimatedReadyAt || null, estimatedCompleteAt: o.estimatedCompleteAt || null, estimatedMinutes: o.estimatedMinutes || null,
+    items: o.items.filter((i: any) => i.status !== "CANCELLED").map((i: any) => ({ menuItemId: i.menuItemId, name: i.nameSnapshot, quantity: i.quantity, price: i.priceSnapshot, status: i.status })) });
   // ALL active orders (pinned Recent orders on /order) — safe fields only, newest first, no cap.
   const activeOrders = async () => {
     const rows = await db.order.findMany({ where: { restaurantId: RID, status: { in: ["CONFIRMED", "PREPARING", "READY", "SERVED"] } }, include: { items: true, table: true }, orderBy: { createdAt: "desc" } });
@@ -56,10 +62,110 @@ export async function GET(req: NextRequest) {
   });
 }
 
+
+async function adjustRecipeStock(lines: { menuItemId: string; quantity: number }[], restore: boolean) {
+  for (const line of lines) {
+    const recipe = await db.recipeIngredient.findMany({ where: { menuItemId: line.menuItemId }, include: { inventoryItem: true } });
+    for (const r of recipe) {
+      const next = Math.max(0, money(r.inventoryItem.stockQty + r.quantity * line.quantity * (restore ? 1 : -1)));
+      await db.inventoryItem.update({ where: { id: r.inventoryItemId }, data: { stockQty: next } });
+      if (!restore && next <= r.inventoryItem.reorderLevel)
+        await db.notification.create({ data: { restaurantId: RID, type: "STOCK", title: "Low stock: " + r.inventoryItem.name, body: `${r.inventoryItem.name} is at ${next} ${r.inventoryItem.unit} (reorder level ${r.inventoryItem.reorderLevel}).` } });
+    }
+  }
+}
+
+// Edit a pinned active order from the order page.
+// Items only before PREPARING; note/table also while PREPARING; never after.
+async function handleEditOrder(body: any) {
+  const p = z.object({
+    orderId: z.string().min(1),
+    tableId: z.string().nullable().optional(),
+    note: z.string().max(300).optional(),
+    items: z.array(z.object({ menuItemId: z.string(), quantity: z.number().int().min(1).max(50) })).min(1).optional(),
+  }).safeParse(body);
+  if (!p.success) return NextResponse.json({ error: "Invalid edit request." }, { status: 400 });
+  const d = p.data;
+  await autoCompleteDue();
+  const o = await db.order.findUnique({ where: { id: d.orderId }, include: { items: true, payments: true, table: true } });
+  if (!o || o.restaurantId !== RID) return NextResponse.json({ error: "Order not found." }, { status: 404 });
+  if (!["CONFIRMED", "PREPARING"].includes(o.status))
+    return NextResponse.json({ error: "This order can no longer be edited (" + o.status.toLowerCase() + ")." }, { status: 409 });
+  if (Date.now() - new Date(o.createdAt).getTime() > 60 * 60 * 1000)
+    return NextResponse.json({ error: "This order is no longer in the recent window and cannot be edited here." }, { status: 409 });
+  const itemsChanged = !!d.items;
+  if (itemsChanged && o.status !== "CONFIRMED")
+    return NextResponse.json({ error: "Kitchen has started preparing — items can no longer be changed. Note and table can still be edited." }, { status: 409 });
+
+  // Table change (dine-in only)
+  let newTableId = o.tableId || null;
+  if (d.tableId !== undefined && d.tableId !== o.tableId) {
+    if (o.channel !== "DINE_IN") return NextResponse.json({ error: "Table can only be changed for dine-in orders." }, { status: 400 });
+    if (!d.tableId) return NextResponse.json({ error: "Select a table." }, { status: 400 });
+    const table = await db.diningTable.findUnique({ where: { id: d.tableId } });
+    if (!table) return NextResponse.json({ error: "That table no longer exists." }, { status: 400 });
+    if (table.status === "CLEANING") return NextResponse.json({ error: `Table ${table.name} is being cleaned.` }, { status: 400 });
+    if (table.status === "RESERVED") return NextResponse.json({ error: `Table ${table.name} is reserved.` }, { status: 400 });
+    newTableId = d.tableId;
+  }
+
+  const setting = await db.setting.findUnique({ where: { restaurantId: RID } });
+  let totals: any = {};
+  let est: any = {};
+  if (itemsChanged) {
+    const menu = await db.menuItem.findMany({ where: { id: { in: d.items!.map(i => i.menuItemId) }, isActive: true, isAvailable: true } });
+    const byId = Object.fromEntries(menu.map((m: any) => [m.id, m]));
+    for (const i of d.items!) if (!byId[i.menuItemId]) return NextResponse.json({ error: "An item is no longer available." }, { status: 400 });
+    // Restore old recipe stock, replace items, deduct new stock
+    const oldLines = o.items.filter((i: any) => i.status !== "CANCELLED" && i.menuItemId)
+      .map((i: any) => ({ menuItemId: i.menuItemId, quantity: i.quantity }));
+    await adjustRecipeStock(oldLines, true);
+    await db.orderItem.deleteMany({ where: { orderId: o.id } });
+    for (const i of d.items!)
+      await db.orderItem.create({ data: { orderId: o.id, menuItemId: i.menuItemId, nameSnapshot: byId[i.menuItemId].name, priceSnapshot: byId[i.menuItemId].price, quantity: i.quantity, station: byId[i.menuItemId].station, status: "QUEUED" } });
+    await adjustRecipeStock(d.items!, false);
+    const subtotal = money(d.items!.reduce((sum, i) => sum + byId[i.menuItemId].price * i.quantity, 0));
+    let discountAmount = o.discountType === "PERCENT" ? subtotal * Math.min(100, o.discountValue || 0) / 100
+      : o.discountType === "FIXED" ? (o.discountValue || 0) : 0;
+    discountAmount = money(Math.min(subtotal, discountAmount));
+    const taxRate = setting?.taxEnabled ? setting.taxRate : 0;
+    const taxAmount = money((subtotal - discountAmount) * taxRate / 100);
+    const serviceCharge = money((subtotal - discountAmount) * (setting?.serviceChargeRate || 0) / 100);
+    const total = money(subtotal - discountAmount + taxAmount + serviceCharge);
+    totals = { subtotal, discountAmount, taxRate, taxAmount, serviceCharge, total };
+    est = estimateTimes(d.items!.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })));
+  }
+  const total = totals.total ?? o.total;
+  const paid = money((o.payments || []).reduce((sum: number, pay: any) => sum + (pay.isRefund ? -pay.amount : pay.amount), 0));
+  const paymentStatus = paid >= total && total > 0 ? "PAID" : paid > 0 ? "PARTIAL" : "UNPAID";
+  const note = d.note !== undefined && o.channel !== "DELIVERY" ? (d.note.trim() || null) : o.note;
+  await db.order.update({ where: { id: o.id }, data: { ...totals, ...est, tableId: newTableId, note, paidAmount: Math.max(0, paid), paymentStatus } });
+  if (newTableId !== o.tableId) {
+    if (o.tableId) {
+      const open = await db.order.count({ where: { tableId: o.tableId, status: { in: ["CONFIRMED", "PREPARING", "READY", "SERVED"] } } });
+      if (open === 0) await db.diningTable.update({ where: { id: o.tableId }, data: { status: "AVAILABLE" } });
+    }
+    if (newTableId) await db.diningTable.update({ where: { id: newTableId }, data: { status: "OCCUPIED" } });
+  }
+  await db.notification.create({ data: { restaurantId: RID, type: "ORDER", title: "Order updated " + o.number, body: `Customer edited this order — new total Rs. ${Math.round(total).toLocaleString()}${paid > total ? " (overpaid Rs. " + Math.round(paid - total).toLocaleString() + ")" : paid > 0 && paid < total ? " (balance Rs. " + Math.round(total - paid).toLocaleString() + ")" : ""}.` } });
+  await db.activityLog.create({ data: { restaurantId: RID, actorName: "Customer (order page)", action: "ORDER_EDITED", detail: o.number } });
+  const fresh = await db.order.findUnique({ where: { id: o.id }, include: { items: true, table: true } });
+  return NextResponse.json({ ok: true, order: {
+    id: fresh.id, number: fresh.number, status: fresh.status, paymentStatus: fresh.paymentStatus,
+    total: fresh.total, paidAmount: fresh.paidAmount || 0,
+    balanceDue: Math.max(0, money(fresh.total - (fresh.paidAmount || 0))),
+    overpaidAmount: Math.max(0, money((fresh.paidAmount || 0) - fresh.total)),
+    tableId: fresh.tableId, tableName: fresh.table?.name || null, note: fresh.channel === "DELIVERY" ? null : fresh.note,
+    estimatedReadyAt: fresh.estimatedReadyAt, estimatedCompleteAt: fresh.estimatedCompleteAt,
+    items: fresh.items.filter((i: any) => i.status !== "CANCELLED").map((i: any) => ({ menuItemId: i.menuItemId, name: i.nameSnapshot, quantity: i.quantity, price: i.priceSnapshot, status: i.status })),
+  } });
+}
+
 export async function POST(req: NextRequest) { return withBatch(() => handlePost(req)); }
 async function handlePost(req: NextRequest) {
   await ensureSeed();
   const body = await req.json().catch(() => ({}));
+  if (body.action === "editOrder") return handleEditOrder(body);
   const p = z.object({
     name: z.string().min(1), phone: z.string().min(7),
     channel: z.enum(["DINE_IN", "DELIVERY", "TAKEAWAY"]),

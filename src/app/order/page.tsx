@@ -15,6 +15,15 @@ export default function OrderPage() {
   const [placed, setPlaced] = useState<any>(null);
   const [recent, setRecent] = useState<any[]>([]); // ALL active orders pinned
   const [myIds, setMyIds] = useState<string[]>([]);
+  const [recentOpen, setRecentOpen] = useState(true);
+  useEffect(() => { if (window.innerWidth < 1280) setRecentOpen(false); }, []);
+  const [editing, setEditing] = useState<any>(null); // pinned order being edited
+  const [editItems, setEditItems] = useState<Record<string, number>>({});
+  const [editTableId, setEditTableId] = useState("");
+  const [editNote, setEditNote] = useState("");
+  const [addItemId, setAddItemId] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState("");
   const [, setTick] = useState(0);
   useEffect(() => { const t = setInterval(() => setTick(x => x + 1), 30000); return () => clearInterval(t); }, []);
 
@@ -87,6 +96,35 @@ export default function OrderPage() {
     finally { setPlacing(false); }
   }
 
+  function openEdit(o: any) {
+    const map: Record<string, number> = {};
+    for (const i of o.items || []) if (i.menuItemId) map[i.menuItemId] = (map[i.menuItemId] || 0) + i.quantity;
+    setEditItems(map); setEditTableId(o.tableId || ""); setEditNote(o.note || "");
+    setAddItemId(""); setEditError(""); setEditing(o);
+  }
+  async function saveEdit() {
+    if (!editing) return;
+    setSavingEdit(true); setEditError("");
+    try {
+      const body: any = { action: "editOrder", orderId: editing.id, note: editNote };
+      if (editing.channel === "DINE_IN") body.tableId = editTableId || null;
+      if (editing.itemsEditable) {
+        const lines = Object.entries(editItems).filter(([, q]) => q > 0).map(([menuItemId, quantity]) => ({ menuItemId, quantity }));
+        if (lines.length === 0) throw new Error("Order must have at least one item.");
+        body.items = lines;
+      }
+      const r = await fetch("/api/public", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || "Could not save changes.");
+      setEditing(null);
+      await fetchRecent(); load();
+    } catch (e) { setEditError(e instanceof Error ? e.message : "Could not save changes."); }
+    finally { setSavingEdit(false); }
+  }
+  const editLines = Object.entries(editItems).filter(([, q]) => q > 0)
+    .map(([id, q]) => ({ item: data?.menuItems.find((m: any) => m.id === id), q })).filter(l => l.item);
+  const editSubtotal = editLines.reduce((sum, l) => sum + l.item.price * l.q, 0);
+
   if (!data) return <main className="min-h-screen grid place-items-center bg-[#faf6ef] text-[#3b2a1e]">Loading menu…</main>;
 
   const statusLabel: Record<string, string> = { CONFIRMED: "Order received — kitchen queue", PREPARING: "Being prepared in the kitchen", READY: "Ready! Please collect / it is on its way to your table", SERVED: "Served", COMPLETED: "Completed — thank you!", CANCELLED: "Cancelled" };
@@ -101,7 +139,13 @@ export default function OrderPage() {
         </div>
       </header>
 
-      <div className="max-w-[1600px] mx-auto px-4 py-6 grid md:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_370px_350px] gap-6 items-start">
+      <div className="max-w-[1600px] mx-auto px-4 pt-4 flex justify-end">
+        <button onClick={() => setRecentOpen(v => !v)} aria-expanded={recentOpen}
+          className="rounded-full bg-[#2b1d12] text-[#f5ead9] px-4 py-2 text-sm font-semibold shadow hover:bg-[#3b2a1e] transition">
+          📌 Recent orders ({recent.length}) {recentOpen ? "▸ Close" : "◂ Open"}
+        </button>
+      </div>
+      <div className={`max-w-[1600px] mx-auto px-4 py-6 grid md:grid-cols-[minmax(0,1fr)_360px] gap-6 items-start transition-all ${recentOpen ? "xl:grid-cols-[minmax(0,1fr)_370px_350px]" : "xl:grid-cols-[minmax(0,1fr)_380px]"}`}>
         <section className="min-w-0">
           <div className="flex gap-2 overflow-x-auto pb-2 -mx-1 px-1">
             {["All", ...data.categories.map((c: any) => c.name)].map((c: string) => (
@@ -190,9 +234,11 @@ export default function OrderPage() {
           )}
         </aside>
 
-        <aside className="bg-white rounded-2xl border border-[#e9dcc3] p-5 shadow-sm md:col-span-2 xl:col-span-1 xl:sticky xl:top-4">
+        {recentOpen && (<aside className="bg-white rounded-2xl border border-[#e9dcc3] p-5 shadow-sm md:col-span-2 xl:col-span-1 xl:sticky xl:top-4 animate-[fadeSlide_.3s_ease]">
             <div>
-              <div className="flex items-center justify-between mb-3"><h2 className="font-serif text-2xl">📌 Recent orders</h2><span className="rounded-full bg-[#2b1d12] text-[#f5ead9] px-3 py-1 text-xs font-semibold">{recent.length} active</span></div>
+              <div className="flex items-center justify-between mb-3"><h2 className="font-serif text-2xl">📌 Recent orders</h2>
+                <span className="flex items-center gap-2"><span className="rounded-full bg-[#2b1d12] text-[#f5ead9] px-3 py-1 text-xs font-semibold">{recent.length} active</span>
+                <button onClick={() => setRecentOpen(false)} aria-label="Close recent orders" className="rounded-full border border-[#e3d5bd] w-8 h-8 text-lg leading-none hover:bg-[#faf6ef]">×</button></span></div>
               {recent.length === 0 && <p className="text-sm text-[#8a7a5f] bg-[#faf6ef] border border-[#e9dcc3] rounded-2xl p-4">No active orders yet — punched orders will pin here.</p>}
               <div className="space-y-3 max-h-[70vh] xl:max-h-[calc(100vh-190px)] overflow-y-auto pr-1">
                 {recent.map((o: any) => (
@@ -216,14 +262,73 @@ export default function OrderPage() {
                       <b>Total {rs(o.total)}</b>
                     </p>
                     {o.pinExpiresAt && <p className="mt-1 text-xs opacity-70">📌 Expires in {Math.max(0, Math.ceil((new Date(o.pinExpiresAt).getTime() - Date.now()) / 60000))} min</p>}
+                    {o.overpaidAmount > 0 && <p className="mt-1 text-xs font-semibold text-emerald-300">Overpaid {rs(o.overpaidAmount)} — refund/adjust at counter</p>}
+                    {o.balanceDue > 0 && o.paidAmount > 0 && <p className="mt-1 text-xs font-semibold text-[#c9a86a]">Balance due {rs(o.balanceDue)}</p>}
+                    {o.editable && <button onClick={() => openEdit(o)} className="mt-3 w-full rounded-full bg-[#f5ead9] text-[#2b1d12] py-2 text-sm font-semibold hover:bg-white transition">✏️ Edit order</button>}
                   </article>
                 ))}
               </div>
               <p className="mt-2 text-xs text-[#8a7a5f]">Every punched order pins here and stays until it is complete.</p>
             </div>
-        </aside>
+        </aside>)}
       </div>
-      <footer className="text-center text-xs text-[#8a7a5f] pb-8">Powered by RestoHub · <a className="underline" href="/login">Staff login</a></footer>
+      {editing && (
+        <div className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-4" onClick={() => setEditing(null)}>
+          <div onClick={e => e.stopPropagation()} className="max-h-[92vh] w-full sm:max-w-lg overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#fffaf2] p-5 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h2 className="font-serif text-2xl">Edit {editing.number}</h2>
+              <button onClick={() => setEditing(null)} aria-label="Close" className="rounded-full border border-[#e3d5bd] w-8 h-8 text-lg leading-none">×</button>
+            </div>
+            <p className="mt-1 text-sm text-[#8a7a5f]">{editing.itemsEditable ? "Change items, table or note — total and kitchen update live." : "Kitchen has started preparing — only table and note can be changed."}</p>
+            {editing.itemsEditable && (
+              <div className="mt-4 space-y-2">
+                {editLines.map(l => (
+                  <div key={l.item.id} className="flex items-center justify-between gap-2 rounded-2xl border border-[#e9dcc3] bg-white px-3 py-2.5">
+                    <span className="text-sm font-medium">{l.item.name}<span className="block text-xs text-[#8a7a5f]">{rs(l.item.price)} each</span></span>
+                    <span className="flex items-center gap-2">
+                      <button aria-label="Remove one" onClick={() => setEditItems(m => ({ ...m, [l.item.id]: Math.max(0, (m[l.item.id] || 0) - 1) }))} className="w-8 h-8 rounded-full border border-[#e3d5bd]">−</button>
+                      <b className="w-6 text-center">{l.q}</b>
+                      <button aria-label="Add one" onClick={() => setEditItems(m => ({ ...m, [l.item.id]: (m[l.item.id] || 0) + 1 }))} className="w-8 h-8 rounded-full bg-[#8a5a1e] text-white">+</button>
+                      <button aria-label="Remove item" onClick={() => setEditItems(m => ({ ...m, [l.item.id]: 0 }))} className="text-red-600 text-sm font-semibold px-1">Remove</button>
+                    </span>
+                  </div>
+                ))}
+                <div className="flex gap-2">
+                  <select value={addItemId} onChange={e => setAddItemId(e.target.value)} className="flex-1 rounded-xl border border-[#e3d5bd] px-3 py-2.5 text-sm bg-white">
+                    <option value="">Add another item…</option>
+                    {(data.menuItems || []).map((m: any) => <option key={m.id} value={m.id}>{m.name} — {rs(m.price)}</option>)}
+                  </select>
+                  <button disabled={!addItemId} onClick={() => { setEditItems(m => ({ ...m, [addItemId]: (m[addItemId] || 0) + 1 })); setAddItemId(""); }}
+                    className="rounded-xl bg-[#2b1d12] text-[#f5ead9] px-4 text-sm font-semibold disabled:opacity-40">Add</button>
+                </div>
+                <p className="text-sm flex justify-between border-t border-dashed border-[#e3d5bd] pt-2"><span>New subtotal</span><b>{rs(editSubtotal)}</b></p>
+                {editing.paidAmount > 0 && <p className="text-xs text-[#8a7a5f]">Already paid {rs(editing.paidAmount)} — balance or overpaid amount will show after saving.</p>}
+              </div>
+            )}
+            {editing.channel === "DINE_IN" && (
+              <div className="mt-4">
+                <label className="block text-xs font-semibold uppercase tracking-wide text-[#8a7a5f] mb-1">Table</label>
+                <select value={editTableId} onChange={e => setEditTableId(e.target.value)} className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm bg-white">
+                  <option value="">Select table</option>
+                  {data.tables.map((t: any) => <option key={t.id} value={t.id} disabled={(t.status === "CLEANING" || t.status === "RESERVED") && t.id !== editing.tableId}>Table {t.name} · {t.zone} · {t.seats} seats · {t.status.toLowerCase()}</option>)}
+                </select>
+              </div>
+            )}
+            {editing.channel !== "DELIVERY" && (
+              <div className="mt-3">
+                <label className="block text-xs font-semibold uppercase tracking-wide text-[#8a7a5f] mb-1">Note</label>
+                <input value={editNote} onChange={e => setEditNote(e.target.value)} placeholder="Less spicy, extra cheese…" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+              </div>
+            )}
+            {editError && <p className="mt-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-3">{editError}</p>}
+            <div className="mt-5 flex gap-2">
+              <button onClick={() => setEditing(null)} className="flex-1 rounded-full border border-[#2b1d12] py-3 font-medium">Cancel</button>
+              <button disabled={savingEdit} onClick={saveEdit} className="flex-1 rounded-full bg-[#8a5a1e] disabled:opacity-40 text-white py-3 font-semibold">{savingEdit ? "Saving…" : "Save changes"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+      <footer className="text-center text-xs text-[#8a7a5f] pb-8">Powered by RestoHub · <a className="underline" href="/admin/login">Staff login</a></footer>
     </main>
   );
 }
