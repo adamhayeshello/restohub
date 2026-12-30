@@ -40,6 +40,12 @@ export default function OrderPage() {
   const total = subtotal + taxAmount + serviceCharge;
   const setQty = (id: string, q: number) => setCart(c => ({ ...c, [id]: Math.max(0, q) }));
 
+  // Clear every customer field so a new order never shows the previous customer
+  const resetForm = useCallback(() => {
+    setCart({}); setName(""); setPhone(""); setTableId("");
+    setAddress(""); setNote(""); setChannel("DINE_IN"); setError("");
+  }, []);
+
   async function place() {
     setError(""); setPlacing(true);
     try {
@@ -49,7 +55,8 @@ export default function OrderPage() {
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "Order failed");
       setPlaced({ orderId: j.orderId, number: j.number, total: j.total, status: "CONFIRMED" });
-      setCart({});
+      resetForm();
+      load(); // refresh live table statuses for the next order
     } catch (e) { setError(e instanceof Error ? e.message : "Order failed"); }
     finally { setPlacing(false); }
   }
@@ -112,7 +119,7 @@ export default function OrderPage() {
               <p className="mt-3 text-sm">Total: <b>{rs(placed.total)}</b> · Payment: <b>{placed.paymentStatus || "UNPAID"}</b></p>
               {placed.items && <ul className="mt-3 text-sm space-y-1">{placed.items.map((i: any, k: number) => <li key={k} className="flex justify-between"><span>{i.quantity} × {i.name}</span><span>{rs(i.price * i.quantity)}</span></li>)}</ul>}
               <p className="mt-3 text-xs text-[#8a7a5f]">This page updates live as the kitchen works on your order.</p>
-              <button onClick={() => setPlaced(null)} className="mt-4 w-full rounded-full border border-[#2b1d12] py-3 font-medium">Place another order</button>
+              <button onClick={() => { setPlaced(null); resetForm(); load(); }} className="mt-4 w-full rounded-full border border-[#2b1d12] py-3 font-medium">Place another order</button>
             </div>
           ) : (
             <div>
@@ -136,16 +143,16 @@ export default function OrderPage() {
                 ))}
               </div>
               <div className="space-y-3 mt-4">
-                <input value={name} onChange={e => setName(e.target.value)} placeholder="Your name" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
-                <input value={phone} onChange={e => setPhone(e.target.value)} placeholder="Phone number" inputMode="tel" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+                <input autoComplete="off" value={name} onChange={e => setName(e.target.value)} placeholder="Your name" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+                <input autoComplete="off" value={phone} onChange={e => setPhone(e.target.value)} placeholder="Phone number" inputMode="tel" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
                 {channel === "DINE_IN" && (data.tables.length === 0 ? <p className="text-sm text-[#8a7a5f]">No tables set up yet — choose takeaway or delivery.</p> : (
                   <select value={tableId} onChange={e => setTableId(e.target.value)} className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm bg-white">
                     <option value="">Select your table</option>
                     {data.tables.map((t: any) => <option key={t.id} value={t.id} disabled={t.status === "CLEANING" || t.status === "RESERVED"}>Table {t.name} · {t.zone} · {t.seats} seats · {t.status === "OCCUPIED" ? "occupied — add order" : t.status.toLowerCase()}</option>)}
                   </select>))}
                 {channel === "DELIVERY" && (
-                  <input value={address} onChange={e => setAddress(e.target.value)} placeholder="Delivery address" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />)}
-                <input value={note} onChange={e => setNote(e.target.value)} placeholder="Note (optional) — less spicy, extra cheese…" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
+                  <input autoComplete="off" value={address} onChange={e => setAddress(e.target.value)} placeholder="Delivery address" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />)}
+                <input autoComplete="off" value={note} onChange={e => setNote(e.target.value)} placeholder="Note (optional) — less spicy, extra cheese…" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />
               </div>
               {error && <p className="mt-3 text-sm text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-3">{error}</p>}
               <button disabled={placing || cartLines.length === 0} onClick={place}
