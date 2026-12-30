@@ -219,6 +219,12 @@ async function handlePost(body: any) {
       case "setTableStatus": {
         if (!need("tables")) return err("Not allowed.", 403);
         const p = z.object({ id: z.string(), status: z.enum(["AVAILABLE", "OCCUPIED", "RESERVED", "CLEANING"]) }).parse(payload);
+        const table = await db.diningTable.findUnique({ where: { id: p.id } });
+        if (!table) return err("Table not found.", 404);
+        if (p.status !== "OCCUPIED") {
+          const open = await db.order.count({ where: { tableId: p.id, status: { in: ["CONFIRMED", "PREPARING", "READY", "SERVED"] } } });
+          if (open > 0) return err(`${table.name} has an open order — complete or cancel it before marking the table ${p.status.toLowerCase()}.`, 409);
+        }
         await db.diningTable.update({ where: { id: p.id }, data: { status: p.status } });
         return NextResponse.json({ ok: true });
       }
