@@ -8,8 +8,9 @@ export async function GET() {
   const user = await currentUser();
   if (!user) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
   await autoCompleteDue();
-  const [setting, roles, users, categories, menuItems, tables, customers, inventory, staff, orders, payments, notifications, activity] = await Promise.all([
+  const [setting, heldOrders, roles, users, categories, menuItems, tables, customers, inventory, staff, orders, payments, notifications, activity] = await Promise.all([
     db.setting.findUnique({ where: { restaurantId: RID } }),
+    db.heldOrder.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" } }),
     db.role.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "asc" } }),
     db.user.findMany({ where: { restaurantId: RID }, orderBy: { name: "asc" } }),
     db.category.findMany({ where: { restaurantId: RID, isActive: true }, orderBy: { sortOrder: "asc" } }),
@@ -24,5 +25,5 @@ export async function GET() {
     db.activityLog.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 30 }),
   ]);
   const safeUsers = hasModule(user, "staff") ? users.map((u: any) => ({ id: u.id, name: u.name, email: u.email, roleId: u.roleId || null, isActive: u.isActive })) : [];
-  return NextResponse.json({ user, setting, roles, users: safeUsers, categories, menuItems, tables, customers, inventory, staff, orders, payments, notifications, activity });
+  return NextResponse.json({ user, setting, heldOrders, roles, users: safeUsers, categories, menuItems, tables, customers, inventory, staff, orders, payments, notifications, activity });
 }

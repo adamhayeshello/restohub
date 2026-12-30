@@ -10,13 +10,18 @@ import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pi
 
 function Reports() {
   const { data } = useApp();
-  const [range, setRange] = useState("Last 7 Days");
-  const days = range === "Today" ? 1 : range === "Last 7 Days" ? 7 : 30;
+  const [range, setRange] = useState("Weekly");
+  const days = range === "Daily" ? 1 : range === "Weekly" ? 7 : 30;
   const since = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (days - 1)); return d; }, [days]);
   const orders = (data?.orders || []).filter((o: any) => o.status !== "CANCELLED" && new Date(o.createdAt) >= since);
   const sales = orders.reduce((s: number, o: any) => s + o.total, 0);
   const collected = (data?.payments || []).filter((p: any) => new Date(p.createdAt) >= since).reduce((s: number, p: any) => s + (p.isRefund ? -p.amount : p.amount), 0);
-  const daily = Array.from({ length: days }, (_, i) => {
+  const prevSince = useMemo(() => { const d = new Date(since); d.setDate(d.getDate() - days); return d; }, [since, days]);
+  const prevSales = (data?.orders || []).filter((o: any) => o.status !== "CANCELLED" && new Date(o.createdAt) >= prevSince && new Date(o.createdAt) < since).reduce((s: number, o: any) => s + o.total, 0);
+  const salesChange = prevSales > 0 ? Math.round((sales - prevSales) / prevSales * 100) : null;
+  const daily = range === "Daily"
+    ? Array.from({ length: 24 }, (_, h) => ({ label: `${h}:00`, sales: orders.filter((o: any) => new Date(o.createdAt).getHours() === h).reduce((s: number, o: any) => s + o.total, 0) })).filter((x, i, a) => x.sales > 0 || (i > 8 && i < 24))
+    : Array.from({ length: days }, (_, i) => {
     const d = new Date(since); d.setDate(d.getDate() + i);
     return { label: days === 1 ? "Today" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }),
       sales: orders.filter((o: any) => new Date(o.createdAt).toDateString() === d.toDateString()).reduce((s: number, o: any) => s + o.total, 0) };
@@ -31,11 +36,11 @@ function Reports() {
     for (const p of (data?.payments || []).filter((x: any) => new Date(x.createdAt) >= since && !x.isRefund)) map[p.method] = (map[p.method] || 0) + p.amount;
     return Object.entries(map).map(([name, value]) => ({ name, value }));
   }, [data, since]);
-  const channels = ["DINE_IN", "TAKEAWAY"].map(c => ({ name: c === "DINE_IN" ? "Dine-in" : "Takeaway", value: orders.filter((o: any) => o.channel === c).reduce((s: number, o: any) => s + o.total, 0), count: orders.filter((o: any) => o.channel === c).length }));
+  const channels = ["DINE_IN", "TAKEAWAY", "DELIVERY"].map(c => ({ name: c === "DINE_IN" ? "Dine-in" : c === "TAKEAWAY" ? "Takeaway" : "Delivery", value: orders.filter((o: any) => o.channel === c).reduce((s: number, o: any) => s + o.total, 0), count: orders.filter((o: any) => o.channel === c).length }));
   const colors = ["#d97706", "#059669", "#2563eb", "#9333ea"];
   return (
-    <Page title="Reports" sub="Sales, top items and payment mix from real local data"
-      actions={<Pills options={["Today", "Last 7 Days", "Last 30 Days"]} value={range} onChange={setRange} />}>
+    <Page title="Reports" sub="Daily, weekly and monthly sales from real order data"
+      actions={<Pills options={["Daily", "Weekly", "Monthly"]} value={range} onChange={setRange} />}>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[["Total Sales", sales, "Rs. "], ["Collected", collected, "Rs. "], ["Orders", orders.length, ""], ["Avg Order Value", orders.length ? Math.round(sales / orders.length) : 0, "Rs. "]].map(([k, v, p]: any) => (
           <div key={k} className={`${card} p-5`}><p className="text-xs font-bold uppercase tracking-wide opacity-60">{k}</p>
@@ -44,12 +49,12 @@ function Reports() {
       </div>
       <div className="mt-4 grid gap-4 xl:grid-cols-3">
         <div className={`${card} p-5 xl:col-span-2`}>
-          <h2 className="mb-3 font-bold">Daily Sales</h2>
+          <h2 className="mb-3 font-bold">{range === "Daily" ? "Today — Hourly Sales" : range === "Weekly" ? "Last 7 Days — Daily Sales" : "Last 30 Days — Daily Sales"}{salesChange !== null && <span className={`ml-2 text-sm ${salesChange >= 0 ? "text-emerald-600" : "text-red-600"}`}>{salesChange >= 0 ? "▲" : "▼"} {Math.abs(salesChange)}% vs previous {range === "Daily" ? "day" : range === "Weekly" ? "week" : "month"}</span>}</h2>
           <div className="h-64"><ResponsiveContainer width="100%" height="100%">
             <BarChart data={daily}><XAxis dataKey="label" tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} />
               <Tooltip formatter={(v: any) => fmtPKR(Number(v))} /><Bar dataKey="sales" fill="#d97706" radius={[6, 6, 0, 0]} animationDuration={900} /></BarChart>
           </ResponsiveContainer></div>
-          <div className="mt-3 grid grid-cols-2 gap-3">
+          <div className="mt-3 grid grid-cols-3 gap-3">
             {channels.map(c => <div key={c.name} className="rounded-2xl bg-amber-50 dark:bg-white/5 p-4"><p className="text-sm opacity-70">{c.name}</p><b className="text-lg">{fmtPKR(c.value)}</b><p className="text-xs opacity-60">{c.count} orders</p></div>)}
           </div>
         </div>

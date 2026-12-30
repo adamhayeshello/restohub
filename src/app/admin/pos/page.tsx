@@ -7,16 +7,18 @@ import { fmtPKR } from "@/lib/utils";
 import { useMemo, useState } from "react";
 import { create } from "zustand";
 import { motion, AnimatePresence } from "framer-motion";
-import { Plus, Minus, Trash2, Search, ShoppingCart } from "lucide-react";
+import { Plus, Minus, Trash2, Search, ShoppingCart, PauseCircle, PlayCircle, Split, UserPlus, Printer, ArrowRightLeft } from "lucide-react";
+import { ReceiptModal } from "@/components/orderbits";
 import { useRouter } from "next/navigation";
 
 type Line = { menuItemId: string; name: string; price: number; quantity: number; note: string };
-const useCart = create<{ lines: Line[]; add: (l: Omit<Line, "quantity" | "note">) => void; setQty: (id: string, q: number) => void; setNote: (id: string, n: string) => void; clear: () => void }>(set => ({
+const useCart = create<{ lines: Line[]; add: (l: Omit<Line, "quantity" | "note">) => void; setQty: (id: string, q: number) => void; setNote: (id: string, n: string) => void; clear: () => void; setLines: (l: Line[]) => void }>(set => ({
   lines: [],
   add: l => set(s => { const ex = s.lines.find(x => x.menuItemId === l.menuItemId); return { lines: ex ? s.lines.map(x => x.menuItemId === l.menuItemId ? { ...x, quantity: x.quantity + 1 } : x) : [...s.lines, { ...l, quantity: 1, note: "" }] }; }),
   setQty: (id, q) => set(s => ({ lines: q <= 0 ? s.lines.filter(x => x.menuItemId !== id) : s.lines.map(x => x.menuItemId === id ? { ...x, quantity: q } : x) })),
   setNote: (id, n) => set(s => ({ lines: s.lines.map(x => x.menuItemId === id ? { ...x, note: n } : x) })),
   clear: () => set({ lines: [] }),
+  setLines: lines => set({ lines }),
 }));
 
 function POS() {
@@ -32,21 +34,37 @@ function POS() {
   const [discountValue, setDiscountValue] = useState(0);
   const [confirmClear, setConfirmClear] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [orderNote, setOrderNote] = useState("");
+  const [serviceOn, setServiceOn] = useState(true);
+  const [custQ, setCustQ] = useState("");
+  const [newCust, setNewCust] = useState({ name: "", phone: "" });
+  const [showQuickAdd, setShowQuickAdd] = useState(false);
+  const [splitOrderId, setSplitOrderId] = useState("");
+  const [splitPersons, setSplitPersons] = useState(2);
+  const [splitMethod, setSplitMethod] = useState("CASH");
+  const [transferOrderId, setTransferOrderId] = useState("");
+  const [transferTableId, setTransferTableId] = useState("");
+  const [receiptOrder, setReceiptOrder] = useState<any>(null);
+  const openOrders = (data?.orders || []).filter((o: any) => ["CONFIRMED", "PREPARING", "READY", "SERVED"].includes(o.status));
+  const splitOrder = openOrders.find((o: any) => o.id === splitOrderId) || openOrders[0];
+  const splitBalance = splitOrder ? Math.max(0, splitOrder.total - splitOrder.paidAmount) : 0;
+  const splitShare = splitPersons > 0 ? Math.ceil(splitBalance / splitPersons) : 0;
+  const lastOrder = (data?.orders || [])[0];
   const items = (data?.menuItems || []).filter((m: any) => (cat === "All" || m.category?.name === cat) && m.name.toLowerCase().includes(q.toLowerCase()));
   const subtotal = cart.lines.reduce((s, l) => s + l.price * l.quantity, 0);
   const discount = discountType === "PERCENT" ? Math.min(subtotal, subtotal * Math.min(100, discountValue) / 100) : discountType === "FIXED" ? Math.min(subtotal, discountValue) : 0;
   const taxRate = data?.setting?.taxEnabled ? data.setting.taxRate : 0;
   const tax = (subtotal - discount) * taxRate / 100;
-  const service = (subtotal - discount) * (data?.setting?.serviceChargeRate || 0) / 100;
+  const service = serviceOn ? (subtotal - discount) * (data?.setting?.serviceChargeRate || 0) / 100 : 0;
   const total = subtotal - discount + tax + service;
   const place = async () => {
     if (channel === "DINE_IN" && !tableId) { toast("Select a table first", false); return; }
     setBusy(true);
     try {
-      const r = await act("createOrder", { channel, tableId: tableId || null, customerId: customerId || null, discountType: discountType || null, discountValue, items: cart.lines.map(l => ({ menuItemId: l.menuItemId, quantity: l.quantity, note: l.note || undefined })) });
+      const r = await act("createOrder", { channel, tableId: tableId || null, customerId: customerId || null, note: orderNote || undefined, serviceChargeEnabled: serviceOn, discountType: discountType || null, discountValue, items: cart.lines.map(l => ({ menuItemId: l.menuItemId, quantity: l.quantity, note: l.note || undefined })) });
       toast("Order " + r.number + " placed — sent to kitchen");
-      cart.clear(); setDiscountType(""); setDiscountValue(0);
-      router.push("/admin/orders");
+      cart.clear(); setDiscountType(""); setDiscountValue(0); setOrderNote("");
+      /* stay on POS for split bill / receipt */
     } catch { /* toast */ } finally { setBusy(false); }
   };
   return (
@@ -89,14 +107,14 @@ function POS() {
             <div className="mb-3"><label className={label}>Customer (optional)</label>
               <select value={customerId} onChange={e => setCustomerId(e.target.value)} className={input}>
                 <option value="">Walk-in customer</option>
-                {(data?.customers || []).map((c: any) => <option key={c.id} value={c.id}>{c.name} {c.phone ? "· " + c.phone : ""}</option>)}
+                {(data?.customers || []).filter((c: any) => !custQ || c.name.toLowerCase().includes(custQ.toLowerCase()) || (c.phone || "").includes(custQ)).map((c: any) => <option key={c.id} value={c.id}>{c.name} {c.phone ? "· " + c.phone : ""}</option>)}
               </select></div>
           )}
           {channel === "DINE_IN" && (
             <div className="mb-3"><label className={label}>Customer (optional)</label>
               <select value={customerId} onChange={e => setCustomerId(e.target.value)} className={input}>
                 <option value="">Walk-in guest</option>
-                {(data?.customers || []).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                {(data?.customers || []).filter((c: any) => !custQ || c.name.toLowerCase().includes(custQ.toLowerCase()) || (c.phone || "").includes(custQ)).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select></div>
           )}
           {cart.lines.length === 0 ? <p className="py-8 text-center text-sm opacity-60">Cart is empty — tap a menu item to add it.</p> : (
@@ -117,6 +135,29 @@ function POS() {
               ))}</AnimatePresence>
             </div>
           )}
+          <div className="mt-4 space-y-2 rounded-2xl border border-amber-900/10 dark:border-white/10 p-3">
+            <p className="text-xs font-extrabold uppercase tracking-wide opacity-60">Advanced options</p>
+            <input value={custQ} onChange={e => setCustQ(e.target.value)} placeholder="Search customer by name / phone…" className={input} />
+            <button className={`${btnGhost} w-full`} onClick={() => setShowQuickAdd(v => !v)}><UserPlus size={15} className="mr-1 inline" /> Quick add customer</button>
+            {showQuickAdd && <div className="space-y-2">
+              <input value={newCust.name} onChange={e => setNewCust({ ...newCust, name: e.target.value })} placeholder="Customer name *" className={input} />
+              <input value={newCust.phone} onChange={e => setNewCust({ ...newCust, phone: e.target.value })} placeholder="Phone" className={input} />
+              <button className={`${btnPrimary} w-full`} onClick={async () => { try { const r = await act("quickAddCustomer", newCust); setCustomerId(r.id); setNewCust({ name: "", phone: "" }); setShowQuickAdd(false); toast("Customer added & selected"); } catch {} }}>Add &amp; select customer</button>
+            </div>}
+            <input value={orderNote} onChange={e => setOrderNote(e.target.value)} placeholder="Order note (e.g. less spicy, birthday)…" className={input} />
+            <label className="flex items-center justify-between text-sm font-semibold">Service charge
+              <input type="checkbox" checked={serviceOn} onChange={e => setServiceOn(e.target.checked)} className="h-5 w-5 accent-amber-600" /></label>
+            <button disabled={cart.lines.length === 0} className={`${btnGhost} w-full disabled:opacity-45`} onClick={async () => { try { await act("holdOrder", { label: (channel === "DINE_IN" ? "Table " + ((data?.tables || []).find((t: any) => t.id === tableId)?.name || "?") : "Takeaway") + " · " + cart.lines.reduce((n, l) => n + l.quantity, 0) + " items · " + fmtPKR(total), cart: { lines: cart.lines, channel, tableId, customerId, orderNote, discountType, discountValue, serviceOn } }); cart.clear(); setOrderNote(""); toast("Order held — resume anytime below"); } catch {} }}>
+              <PauseCircle size={15} className="mr-1 inline" /> Hold this order</button>
+            {(data?.heldOrders || []).length > 0 && <div className="space-y-1.5">
+              <p className="text-xs font-bold opacity-60">Held orders</p>
+              {(data.heldOrders).map((h: any) => <div key={h.id} className="flex items-center gap-2 rounded-xl bg-amber-50 dark:bg-white/5 px-3 py-2 text-sm">
+                <span className="min-w-0 flex-1 truncate font-semibold">{h.label}</span>
+                <button className="font-bold text-amber-700" onClick={async () => { cart.setLines(h.cart.lines || []); setChannel(h.cart.channel || "DINE_IN"); setTableId(h.cart.tableId || ""); setCustomerId(h.cart.customerId || ""); setOrderNote(h.cart.orderNote || ""); setDiscountType(h.cart.discountType || ""); setDiscountValue(h.cart.discountValue || 0); setServiceOn(h.cart.serviceOn !== false); await act("deleteHeldOrder", { id: h.id }).catch(() => {}); toast("Held order resumed"); }}><PlayCircle size={15} className="mr-1 inline" />Resume</button>
+                <button className="text-red-600" aria-label="Delete held" onClick={() => act("deleteHeldOrder", { id: h.id }).catch(() => {})}><Trash2 size={15} /></button>
+              </div>)}
+            </div>}
+          </div>
           <div className="mt-4 grid grid-cols-2 gap-2">
             <div><label className={label}>Discount</label>
               <select value={discountType} onChange={e => setDiscountType(e.target.value)} className={input}>
@@ -133,8 +174,36 @@ function POS() {
           </div>
           <button disabled={busy || cart.lines.length === 0} onClick={place} className={`${btnPrimary} mt-4 w-full py-3`}>{busy ? "Placing order…" : "Place Order → Kitchen"}</button>
           {cart.lines.length > 0 && <button onClick={() => setConfirmClear(true)} className={`${btnGhost} mt-2 w-full`}>Clear cart</button>}
+          <div className="mt-4 space-y-3 rounded-2xl border border-amber-900/10 dark:border-white/10 p-3">
+            <p className="flex items-center gap-2 text-sm font-extrabold"><Split size={16} /> Split bill</p>
+            {openOrders.length === 0 ? <p className="text-sm opacity-60">No open orders to split.</p> : <>
+              <select value={splitOrder?.id || ""} onChange={e => setSplitOrderId(e.target.value)} className={input}>
+                {openOrders.map((o: any) => <option key={o.id} value={o.id}>{o.number} · balance {fmtPKR(Math.max(0, o.total - o.paidAmount))}</option>)}
+              </select>
+              <div className="grid grid-cols-2 gap-2">
+                <div><label className={label}>Persons</label><input type="number" min={1} max={20} value={splitPersons} onChange={e => setSplitPersons(Math.max(1, Number(e.target.value)))} className={input} /></div>
+                <div><label className={label}>Method</label><select value={splitMethod} onChange={e => setSplitMethod(e.target.value)} className={input}><option value="CASH">Cash</option><option value="CARD">Card</option><option value="BANK">Bank</option><option value="OTHER">Other</option></select></div>
+              </div>
+              <p className="text-sm">Each person pays <b>{fmtPKR(splitShare)}</b> · balance {fmtPKR(splitBalance)}</p>
+              <button disabled={!splitOrder || splitBalance <= 0} className={`${btnPrimary} w-full disabled:opacity-45`} onClick={async () => { try { await act("recordPayment", { orderId: splitOrder.id, method: splitMethod, amount: Math.min(splitShare, splitBalance) }); toast("Split share received"); } catch {} }}>Receive one share</button>
+            </>}
+            <p className="flex items-center gap-2 pt-1 text-sm font-extrabold"><ArrowRightLeft size={16} /> Transfer order to table</p>
+            {openOrders.length === 0 ? <p className="text-sm opacity-60">No open orders.</p> : <>
+              <select value={transferOrderId || openOrders[0].id} onChange={e => setTransferOrderId(e.target.value)} className={input}>
+                {openOrders.map((o: any) => <option key={o.id} value={o.id}>{o.number} · {o.table?.name || o.channel}</option>)}
+              </select>
+              <select value={transferTableId} onChange={e => setTransferTableId(e.target.value)} className={input}>
+                <option value="">Select new table…</option>
+                {(data?.tables || []).map((t: any) => <option key={t.id} value={t.id}>{t.name} · {t.status}</option>)}
+              </select>
+              <button disabled={!transferTableId} className={`${btnGhost} w-full disabled:opacity-45`} onClick={async () => { try { await act("transferOrder", { orderId: transferOrderId || openOrders[0].id, tableId: transferTableId }); toast("Order transferred"); } catch {} }}>Transfer order</button>
+            </>}
+            <button disabled={!lastOrder} className={`${btnGhost} w-full disabled:opacity-45`} onClick={() => setReceiptOrder(lastOrder)}>
+              <Printer size={15} className="mr-1 inline" /> Reprint last receipt{lastOrder ? " (" + lastOrder.number + ")" : ""}</button>
+          </div>
         </div>
       </div>
+      {receiptOrder && <ReceiptModal order={receiptOrder} setting={data?.setting} onClose={() => setReceiptOrder(null)} />}
       {confirmClear && <Confirm title="Clear cart?" body="All items in the current cart will be removed." confirmLabel="Clear cart" onCancel={() => setConfirmClear(false)} onConfirm={() => { cart.clear(); setConfirmClear(false); }} />}
     </Page>
   );

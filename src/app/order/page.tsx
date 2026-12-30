@@ -147,7 +147,7 @@ export default function OrderPage() {
       </div>
       <div className={`max-w-[1600px] mx-auto px-4 py-6 grid md:grid-cols-[minmax(0,1fr)_360px] gap-6 items-start transition-all ${recentOpen ? "xl:grid-cols-[minmax(0,1fr)_370px_350px]" : "xl:grid-cols-[minmax(0,1fr)_380px]"}`}>
         <section className="min-w-0">
-          <div className="flex gap-2 overflow-x-auto pb-2 -mx-1 px-1">
+          <div className="no-scrollbar flex gap-2 overflow-x-auto pb-2 -mx-1 px-1">
             {["All", ...data.categories.map((c: any) => c.name)].map((c: string) => (
               <button key={c} onClick={() => setCat(c)}
                 className={`shrink-0 rounded-full px-4 py-2 text-sm font-medium border ${cat === c ? "bg-[#2b1d12] text-[#f5ead9] border-[#2b1d12]" : "bg-white border-[#e3d5bd]"}`}>{c}</button>

@@ -53,6 +53,7 @@ async function handlePost(req: NextRequest) {
         const p = z.object({
           channel: z.enum(["DINE_IN", "TAKEAWAY"]), tableId: z.string().nullable().optional(),
           customerId: z.string().nullable().optional(), note: z.string().optional(),
+          serviceChargeEnabled: z.boolean().default(true),
           discountType: z.enum(["PERCENT", "FIXED"]).nullable().optional(), discountValue: z.number().min(0).default(0),
           items: z.array(z.object({ menuItemId: z.string(), quantity: z.number().int().min(1), note: z.string().optional() })).min(1),
         }).parse(payload);
@@ -67,7 +68,7 @@ async function handlePost(req: NextRequest) {
         if (discountAmount > 0 && !can("discount")) return err("Your role cannot give discounts.", 403);
         const taxRate = setting?.taxEnabled ? setting.taxRate : 0;
         const taxAmount = money((subtotal - discountAmount) * taxRate / 100);
-        const serviceCharge = money((subtotal - discountAmount) * (setting?.serviceChargeRate || 0) / 100);
+        const serviceCharge = p.serviceChargeEnabled ? money((subtotal - discountAmount) * (setting?.serviceChargeRate || 0) / 100) : 0;
         const total = money(subtotal - discountAmount + taxAmount + serviceCharge);
         const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
         const countToday = await db.order.count({ where: { restaurantId: RID, number: { startsWith: `${setting?.orderPrefix || "RH"}-${stamp}-` } } });
@@ -91,16 +92,20 @@ async function handlePost(req: NextRequest) {
         const o = await db.order.findUnique({ where: { id: payload.orderId }, include: { items: true } });
         if (!o) return err("Order not found.", 404);
         const flow: Record<string, string> = { CONFIRMED: "PREPARING", PREPARING: "READY", READY: "SERVED", SERVED: "COMPLETED" };
-        const next = flow[o.status];
+        // Kitchen completion is final even if payment is still due — balance stays tracked in Orders/Payments.
+        const next = payload.complete && ["READY", "SERVED"].includes(o.status) ? "COMPLETED" : flow[o.status];
         if (!next) return err("Order cannot advance from " + o.status + ".");
-        if (next === "COMPLETED" && o.paymentStatus !== "PAID") return err("Order must be fully paid before completing. Balance: Rs. " + Math.round(o.total - o.paidAmount).toLocaleString());
         const itemStatus = next === "PREPARING" ? "PREPARING" : next === "READY" ? "READY" : "SERVED";
         await db.orderItem.updateMany({ where: { orderId: o.id, status: { not: "CANCELLED" } }, data: { status: itemStatus } });
         await db.order.update({ where: { id: o.id }, data: { status: next, completedAt: next === "COMPLETED" ? new Date() : null } });
         if (next === "READY") await notify("ORDER", "Order ready " + o.number, "Kitchen marked this order ready.");
-        if (next === "COMPLETED" && o.tableId) {
-          await db.diningTable.update({ where: { id: o.tableId }, data: { status: "CLEANING" } });
-          await notify("TABLE", "Table needs cleaning", "Order " + o.number + " completed.");
+        if (next === "COMPLETED") {
+          if (o.tableId) {
+            const open = await db.order.count({ where: { tableId: o.tableId, status: { in: ["CONFIRMED", "PREPARING", "READY", "SERVED"] } } });
+            if (open === 0) await db.diningTable.update({ where: { id: o.tableId }, data: { status: "CLEANING" } });
+          }
+          const balance = money(o.total - o.paidAmount);
+          await notify("ORDER", "Order completed " + o.number, balance > 0 ? `Completed from kitchen. Payment balance due: Rs. ${Math.round(balance).toLocaleString()}.` : "Order completed and fully paid.");
         }
         await log(user.name, "ORDER_" + next, o.number);
         return NextResponse.json({ ok: true, status: next });
@@ -333,6 +338,43 @@ async function handlePost(req: NextRequest) {
         if (!need("notifications")) return err("Not allowed.", 403);
         const p = z.object({ id: z.string().min(1) }).parse(payload);
         await db.notification.updateMany({ where: { id: p.id, restaurantId: RID }, data: { isRead: true } });
+        return NextResponse.json({ ok: true });
+      }
+      case "holdOrder": {
+        if (!need("pos")) return err("Your role cannot use POS.", 403);
+        const p = z.object({ label: z.string().min(1).max(80), cart: z.any() }).parse(payload);
+        const h = await db.heldOrder.create({ data: { restaurantId: RID, label: p.label, cart: p.cart, createdByName: user.name } });
+        await log(user.name, "ORDER_HELD", p.label);
+        return NextResponse.json({ ok: true, id: h.id });
+      }
+      case "deleteHeldOrder": {
+        if (!need("pos")) return err("Your role cannot use POS.", 403);
+        await db.heldOrder.delete({ where: { id: payload.id } }).catch(() => null);
+        return NextResponse.json({ ok: true });
+      }
+      case "quickAddCustomer": {
+        if (!need("pos") && !need("customers")) return err("Not allowed.", 403);
+        const p = z.object({ name: z.string().min(1), phone: z.string().optional() }).parse(payload);
+        const c = await db.customer.create({ data: { restaurantId: RID, name: p.name, phone: p.phone || null } });
+        return NextResponse.json({ ok: true, id: c.id, customer: c });
+      }
+      case "transferOrder": {
+        if (!need("pos") && !need("orders")) return err("Not allowed.", 403);
+        const p = z.object({ orderId: z.string(), tableId: z.string() }).parse(payload);
+        const o = await db.order.findUnique({ where: { id: p.orderId } });
+        if (!o) return err("Order not found.", 404);
+        if (["COMPLETED", "CANCELLED"].includes(o.status)) return err("Completed/cancelled orders cannot be transferred.");
+        const t = await db.diningTable.findUnique({ where: { id: p.tableId } });
+        if (!t) return err("Table not found.", 404);
+        const oldTableId = o.tableId;
+        await db.order.update({ where: { id: o.id }, data: { tableId: p.tableId, channel: "DINE_IN" } });
+        await db.diningTable.update({ where: { id: p.tableId }, data: { status: "OCCUPIED" } });
+        if (oldTableId && oldTableId !== p.tableId) {
+          const open = await db.order.count({ where: { tableId: oldTableId, status: { in: ["CONFIRMED", "PREPARING", "READY", "SERVED"] } } });
+          if (open === 0) await db.diningTable.update({ where: { id: oldTableId }, data: { status: "AVAILABLE" } });
+        }
+        await notify("TABLE", "Order transferred " + o.number, "Moved to table " + t.name + ".");
+        await log(user.name, "ORDER_TRANSFERRED", o.number + " -> " + t.name);
         return NextResponse.json({ ok: true });
       }
       default: return err("Unknown action: " + action);

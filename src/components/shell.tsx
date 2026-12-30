@@ -54,7 +54,7 @@ export default function Shell({ children }: { children: ReactNode }) {
         <div><p className="font-bold leading-tight">RestoHub</p><p className="text-[11px] text-amber-200/60">Restaurant OS</p></div>
         <button className="ml-auto lg:hidden" onClick={() => setOpen(false)} aria-label="Close menu"><X size={20} /></button>
       </div>
-      <nav className="flex-1 overflow-y-auto px-3 pb-4 space-y-1">
+      <nav className="no-scrollbar flex-1 overflow-y-auto px-3 pb-4 space-y-1">
         {nav.map(n => {
           const active = pathname === n.href;
           return (

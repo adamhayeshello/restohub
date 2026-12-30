@@ -13,12 +13,12 @@ function Kitchen() {
   const [, setTick] = useState(0);
   useEffect(() => { const t = setInterval(() => { setTick(x => x + 1); refresh(); }, 30000); return () => clearInterval(t); }, [refresh]);
   const tickets = (data?.orders || [])
-    .filter((o: any) => ["CONFIRMED", "PREPARING"].includes(o.status))
+    .filter((o: any) => ["CONFIRMED", "PREPARING", "READY"].includes(o.status))
     .filter((o: any) => station === "All" || o.items.some((it: any) => it.station === station && it.status !== "READY"))
     .sort((a: any, b: any) => +new Date(a.createdAt) - +new Date(b.createdAt));
   const elapsed = (o: any) => Math.max(0, Math.floor((Date.now() - +new Date(o.createdAt)) / 60000));
   return (
-    <Page title="Kitchen Display" sub="Station queues · oldest first · auto-refreshes every 30 seconds">
+    <Page title="Kitchen Display" sub="Station queues · oldest first · Ready orders stay here until completed">
       <Pills options={["All", "Grill", "Pizza/Oven", "Beverage", "Dessert"]} value={station} onChange={setStation} />
       {tickets.length === 0 ? <div className="mt-4"><Empty title="Kitchen is clear" body="New POS orders will appear here as tickets." /></div> : (
         <div className="mt-4 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -35,6 +35,7 @@ function Kitchen() {
                   <ChefHat size={15} /> {o.channel === "DINE_IN" ? `Table ${o.table?.name || "—"}` : "Takeaway"}
                   <span className={`inline-flex items-center gap-1 font-bold ${mins >= 20 ? "text-red-600" : mins >= 12 ? "text-amber-600" : ""}`}><Clock size={14} /> {mins} min</span>
                 </p>
+                <p className="mt-1 text-xs font-semibold">{o.paymentStatus === "PAID" ? <span className="text-emerald-700">Paid</span> : <span className="text-red-600">Payment due Rs. {Math.round(o.total - o.paidAmount).toLocaleString()}</span>}</p>
                 <div className="mt-3 space-y-2">
                   {items.map((it: any) => (
                     <div key={it.id} className="flex items-center justify-between gap-2 rounded-xl bg-amber-50 dark:bg-white/5 px-3 py-2.5">
@@ -49,8 +50,13 @@ function Kitchen() {
                     </div>
                   ))}
                 </div>
-                {station === "All" && <button className={`${btnPrimary} mt-4 w-full`} onClick={async () => { try { await act("advanceOrder", { orderId: o.id }); toast("Order advanced"); } catch {} }}>
-                  {o.status === "CONFIRMED" ? "Start Whole Order" : "Mark Whole Order Ready"}</button>}
+                {station === "All" && (o.status === "READY" ? (
+                  <button className="mt-4 w-full rounded-2xl bg-emerald-600 px-4 py-3 font-bold text-white hover:bg-emerald-700" onClick={async () => { try { await act("advanceOrder", { orderId: o.id, complete: true }); toast("Order " + o.number + " completed" + (o.paymentStatus !== "PAID" ? " — payment balance stays due" : "")); } catch {} }}>
+                    Serve &amp; Complete Order ✓</button>
+                ) : (
+                  <button className={`${btnPrimary} mt-4 w-full`} onClick={async () => { try { await act("advanceOrder", { orderId: o.id }); toast(o.status === "CONFIRMED" ? "Order started" : "Order ready"); } catch {} }}>
+                    {o.status === "CONFIRMED" ? "Start Whole Order" : "Mark Whole Order Ready"}</button>
+                ))}
               </motion.div>
             );
           })}

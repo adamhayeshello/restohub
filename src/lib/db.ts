@@ -12,7 +12,7 @@ const BLOB_PATH = "restohub/db.json";
 const useBlob = () => !!process.env.BLOB_READ_WRITE_TOKEN;
 type Row = Record<string, any>;
 type Store = Record<string, Row[]>;
-const TABLES = ["meta","role","restaurant","branch","user","staff","category","menuItem","inventoryItem","recipeIngredient","diningTable","customer","order","orderItem","payment","notification","setting","activityLog"];
+const TABLES = ["meta","role","restaurant","branch","user","staff","category","menuItem","inventoryItem","recipeIngredient","diningTable","customer","order","orderItem","payment","notification","setting","activityLog","heldOrder"];
 const RELATIONS: Record<string, Record<string, { table: string; fk: string; many?: boolean }>> = {
   category: { items: { table: "menuItem", fk: "categoryId", many: true } },
   menuItem: { category: { table: "category", fk: "categoryId" }, recipe: { table: "recipeIngredient", fk: "menuItemId", many: true } },
