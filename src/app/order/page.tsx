@@ -141,7 +141,7 @@ export default function OrderPage() {
                 {channel === "DINE_IN" && (data.tables.length === 0 ? <p className="text-sm text-[#8a7a5f]">No tables set up yet — choose takeaway or delivery.</p> : (
                   <select value={tableId} onChange={e => setTableId(e.target.value)} className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm bg-white">
                     <option value="">Select your table</option>
-                    {data.tables.map((t: any) => <option key={t.id} value={t.id} disabled={t.status === "CLEANING"}>Table {t.name} · {t.zone} · {t.seats} seats · {t.status.toLowerCase()}</option>)}
+                    {data.tables.map((t: any) => <option key={t.id} value={t.id} disabled={t.status === "CLEANING" || t.status === "RESERVED"}>Table {t.name} · {t.zone} · {t.seats} seats · {t.status === "OCCUPIED" ? "occupied — add order" : t.status.toLowerCase()}</option>)}
                   </select>))}
                 {channel === "DELIVERY" && (
                   <input value={address} onChange={e => setAddress(e.target.value)} placeholder="Delivery address" className="w-full rounded-xl border border-[#e3d5bd] px-4 py-3 text-sm outline-none focus:border-[#8a5a1e]" />)}

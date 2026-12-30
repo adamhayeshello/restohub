@@ -2,7 +2,8 @@ import bcrypt from "bcryptjs";
 import { db, RID, withBatch } from "./db";
 
 // Fresh-system seed only: the 4 role login accounts + default settings.
-// No menu, orders, customers, staff, inventory, tables or notifications —
+// No menu, orders, customers, staff, inventory or notifications —
+// Tables are floor setting/configuration (12-table layout, owner-editable).
 // everything else is created by the owner and flows dynamically everywhere.
 // The 4 logins are access accounts (kept exactly as made), not demo content.
 const ACCOUNTS = [
@@ -11,10 +12,25 @@ const ACCOUNTS = [
   { name: "Ali Cashier", email: "cashier@restohub.local", password: "cashier123", role: "CASHIER" },
   { name: "Usman Kitchen", email: "kitchen@restohub.local", password: "kitchen123", role: "KITCHEN" },
 ];
-const SEED_VERSION = 3;
+const SEED_VERSION = 5;
 const CONTENT_TABLES = [
   "orderItem", "payment", "order", "recipeIngredient", "menuItem", "category",
   "inventoryItem", "diningTable", "customer", "staff", "notification", "activityLog",
+];
+
+const DEFAULT_TABLES = [
+  { name: "T1", seats: 2, zone: "Main Hall", posX: 8, posY: 12 },
+  { name: "T2", seats: 4, zone: "Main Hall", posX: 30, posY: 12 },
+  { name: "T3", seats: 4, zone: "Main Hall", posX: 52, posY: 12 },
+  { name: "T4", seats: 6, zone: "Main Hall", posX: 74, posY: 12 },
+  { name: "T5", seats: 4, zone: "Window", posX: 8, posY: 45 },
+  { name: "T6", seats: 2, zone: "Window", posX: 30, posY: 45 },
+  { name: "T7", seats: 8, zone: "Family", posX: 52, posY: 45 },
+  { name: "T8", seats: 4, zone: "Family", posX: 74, posY: 45 },
+  { name: "T9", seats: 4, zone: "Outdoor", posX: 18, posY: 78 },
+  { name: "T10", seats: 6, zone: "Outdoor", posX: 45, posY: 78 },
+  { name: "T11", seats: 2, zone: "Outdoor", posX: 70, posY: 78 },
+  { name: "T12", seats: 10, zone: "Family", posX: 88, posY: 70 },
 ];
 
 let done = false;
@@ -39,6 +55,8 @@ async function init() {
       // Content reset already done (v2): never wipe again.
       // Only make sure all 4 role login accounts exist.
       await ensureAccounts();
+      await ensureTables();
+      await ensureMenu();
     } else if (restaurant) {
       // One-time reset of the old demo dataset: wipe all content,
       // keep only the owner account, restore fresh default settings.
@@ -47,6 +65,8 @@ async function init() {
       const keep = new Set(ACCOUNTS.map(a => a.email));
       for (const u of users) if (!keep.has(u.email)) await db.user.delete({ where: { id: u.id } });
       await ensureAccounts();
+      await ensureTables();
+      await ensureMenu();
       await db.restaurant.update({ where: { id: RID }, data: { name: "RestoHub", currency: "PKR" } });
       const branches = await db.branch.findMany({ where: { restaurantId: RID } });
       if (branches.length === 0) await db.branch.create({ data: { restaurantId: RID, name: "Main Branch", isMain: true } });
@@ -60,6 +80,8 @@ async function init() {
       await db.branch.create({ data: { restaurantId: RID, name: "Main Branch", isMain: true } });
       await db.setting.create({ data: { restaurantId: RID } });
       await ensureAccounts();
+      await ensureTables();
+      await ensureMenu();
     }
     if (again) await db.meta.update({ where: { id: "seed" }, data: { version: SEED_VERSION } });
     else await db.meta.create({ data: { id: "seed", version: SEED_VERSION } });
@@ -74,5 +96,62 @@ async function ensureAccounts() {
       await db.user.create({
         data: { restaurantId: RID, name: a.name, email: a.email, role: a.role, passwordHash: await bcrypt.hash(a.password, 10) },
       });
+  }
+}
+
+async function ensureTables() {
+  // Floor setting: create the 12-table layout only when no tables exist.
+  // Never overwrite, delete or duplicate tables the owner edits/adds.
+  const existing = await db.diningTable.findMany({ where: { restaurantId: RID } });
+  if (existing.length > 0) return;
+  for (const t of DEFAULT_TABLES)
+    await db.diningTable.create({ data: { restaurantId: RID, ...t, status: "AVAILABLE" } });
+}
+
+const DEFAULT_MENU: [string, string, number, string, string, number, string, [string, number][]][] = [
+  ["Chicken Burger","Burgers",550,"Grill","Spicy",12,"Grilled chicken fillet with cheese and house sauce in a toasted bun.",[["Chicken Breast",0.15],["Burger Buns",1],["Cheese Slices",1]]],
+  ["Beef Smash Burger","Burgers",850,"Grill","",14,"Double smashed beef patties with melted cheese and pickles.",[["Beef Mince",0.18],["Burger Buns",1],["Cheese Slices",2]]],
+  ["Zinger Burger","Burgers",650,"Grill","Spicy",13,"Crispy fried chicken thigh with spicy mayo and lettuce.",[["Chicken Breast",0.18],["Burger Buns",1]]],
+  ["Chicken Tikka Pizza (M)","Pizza",1450,"Pizza/Oven","Spicy",20,"Medium pizza with chicken tikka chunks, onions and mozzarella.",[["Pizza Dough",1],["Mozzarella",0.2],["Chicken Breast",0.12],["Tomato Sauce",0.08]]],
+  ["Cheese Lovers Pizza (M)","Pizza",1250,"Pizza/Oven","Vegetarian",18,"Medium pizza loaded with extra mozzarella on tomato sauce.",[["Pizza Dough",1],["Mozzarella",0.3],["Tomato Sauce",0.08]]],
+  ["Chicken Biryani","Desi & BBQ",450,"Grill","Spicy, Gluten-Free",15,"Layered basmati rice with spiced chicken, served with raita.",[["Rice Basmati",0.25],["Chicken Breast",0.15],["Cooking Oil",0.03]]],
+  ["Chicken Karahi (Half)","Desi & BBQ",1650,"Grill","Spicy, Gluten-Free",25,"Half chicken wok-cooked with tomatoes, ginger and green chillies.",[["Chicken Breast",0.5],["Cooking Oil",0.06]]],
+  ["Seekh Kebab (4 pc)","Desi & BBQ",750,"Grill","Spicy",16,"Charcoal-grilled beef seekh kebabs, four pieces.",[["Beef Mince",0.3]]],
+  ["Loaded Fries","Sides",500,"Grill","Vegetarian",10,"Crispy fries topped with cheese sauce and jalapenos.",[["Potatoes",0.3],["Cheese Slices",2],["Cooking Oil",0.05]]],
+  ["Crispy Fries","Sides",300,"Grill","Vegetarian",8,"Golden crispy potato fries with sea salt.",[["Potatoes",0.25],["Cooking Oil",0.04]]],
+  ["Mint Margarita","Beverages",250,"Beverage","Vegetarian, Gluten-Free",5,"Fresh mint, lime and soda over crushed ice.",[["Mint Leaves",0.02]]],
+  ["Cold Coffee","Beverages",400,"Beverage","Vegetarian",6,"Blended iced coffee with milk and a chocolate drizzle.",[["Milk",0.2],["Coffee Beans",0.02]]],
+  ["Soft Drink","Beverages",120,"Beverage","",2,"Chilled soft drink can.",[["Soft Drink Cans",1]]],
+  ["Chocolate Lava Cake","Desserts",450,"Dessert","Vegetarian",12,"Warm chocolate cake with a molten centre.",[["Chocolate",0.08],["Milk",0.05]]],
+];
+const INGREDIENTS: [string, string, number][] = [
+  ["Chicken Breast","kg",650],["Beef Mince","kg",1200],["Burger Buns","pcs",60],["Cheese Slices","pcs",45],
+  ["Potatoes","kg",120],["Cooking Oil","L",550],["Pizza Dough","pcs",90],["Mozzarella","kg",1400],
+  ["Tomato Sauce","L",400],["Rice Basmati","kg",320],["Soft Drink Cans","pcs",90],["Mint Leaves","kg",300],
+  ["Milk","L",220],["Coffee Beans","kg",2600],["Chocolate","kg",1800],
+];
+
+async function ensureMenu() {
+  // Previous menu as real editable data: create once only when menu is empty.
+  // Never overwrite the owner's later edits, prices or deletions.
+  const cats = await db.category.findMany({ where: { restaurantId: RID } });
+  const items = await db.menuItem.findMany({ where: { restaurantId: RID } });
+  if (cats.length > 0 || items.length > 0) return;
+  const inv: Record<string, string> = {};
+  for (const [name, unit, costPerUnit] of INGREDIENTS) {
+    const found = await db.inventoryItem.findMany({ where: { restaurantId: RID, name } });
+    if (found.length) { inv[name] = found[0].id; continue; }
+    const r = await db.inventoryItem.create({ data: { restaurantId: RID, name, unit, stockQty: 0, reorderLevel: 0, costPerUnit } });
+    inv[name] = r.id;
+  }
+  const catIds: Record<string, string> = {};
+  for (const [i, name] of ["Burgers","Pizza","Desi & BBQ","Sides","Beverages","Desserts"].entries()) {
+    const c = await db.category.create({ data: { restaurantId: RID, name, sortOrder: i } });
+    catIds[name] = c.id;
+  }
+  for (const [name, cat, price, station, tags, prep, description, recipe] of DEFAULT_MENU) {
+    const m = await db.menuItem.create({ data: { restaurantId: RID, categoryId: catIds[cat], name, price, station, dietaryTags: tags, prepMinutes: prep, description } });
+    for (const [ing, qty] of recipe)
+      await db.recipeIngredient.create({ data: { menuItemId: m.id, inventoryItemId: inv[ing], quantity: qty } });
   }
 }

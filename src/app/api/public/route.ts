@@ -44,6 +44,14 @@ async function handlePost(req: NextRequest) {
   const d = p.data;
   if (d.channel === "DINE_IN" && !d.tableId) return NextResponse.json({ error: "Please select your table." }, { status: 400 });
   if (d.channel === "DELIVERY" && !d.address) return NextResponse.json({ error: "Please enter delivery address." }, { status: 400 });
+  // Table must exist live on the floor; cleaning/reserved cannot take orders.
+  // Occupied tables CAN add another order (same guests ordering more).
+  if (d.channel === "DINE_IN" && d.tableId) {
+    const table = await db.diningTable.findUnique({ where: { id: d.tableId } });
+    if (!table) return NextResponse.json({ error: "That table no longer exists. Please choose another table." }, { status: 400 });
+    if (table.status === "CLEANING") return NextResponse.json({ error: `Table ${table.name} is being cleaned. Please choose another table.` }, { status: 400 });
+    if (table.status === "RESERVED") return NextResponse.json({ error: `Table ${table.name} is reserved. Please choose another table.` }, { status: 400 });
+  }
 
   const setting = await db.setting.findUnique({ where: { restaurantId: RID } });
   const menu = await db.menuItem.findMany({ where: { id: { in: d.items.map(i => i.menuItemId) }, isActive: true, isAvailable: true } });
