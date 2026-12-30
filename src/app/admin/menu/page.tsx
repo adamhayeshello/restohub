@@ -23,7 +23,7 @@ function ItemForm({ item, onClose }: { item: any; onClose: () => void }) {
         <div><label className={label}>Name *</label><input value={f.name} onChange={e => set("name", e.target.value)} className={input} /></div>
         <div><label className={label}>Category</label><select value={f.categoryId} onChange={e => set("categoryId", e.target.value)} className={input}>
           {(data?.categories || []).map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
-        <div><label className={label}>Price (PKR)</label><input type="number" min={0} value={f.price} onChange={e => set("price", Number(e.target.value))} className={input} /></div>
+        <div><label className={label}>Price ({data?.setting?.currency || "PKR"})</label><input type="number" min={0} value={f.price} onChange={e => set("price", Number(e.target.value))} className={input} /></div>
         <div><label className={label}>Kitchen Station</label><select value={f.station} onChange={e => set("station", e.target.value)} className={input}>
           {["Grill", "Pizza/Oven", "Beverage", "Dessert"].map(s => <option key={s}>{s}</option>)}</select></div>
         <div><label className={label}>Dietary Tags (comma separated)</label><input value={f.dietaryTags} onChange={e => set("dietaryTags", e.target.value)} className={input} placeholder="Spicy, Vegetarian" /></div>

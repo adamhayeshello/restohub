@@ -3,7 +3,7 @@
 
 import { useApp } from "@/lib/client";
 import { Page, card, Pills, Empty } from "@/components/ui";
-import { fmtPKR } from "@/lib/utils";
+import { fmtPKR, moneySymbol } from "@/lib/utils";
 import { useMemo, useState } from "react";
 import CountUp from "@/components/reactbits/CountUp";
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell } from "recharts";
@@ -14,35 +14,43 @@ function Reports() {
   const days = range === "Daily" ? 1 : range === "Weekly" ? 7 : 30;
   const since = useMemo(() => { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - (days - 1)); return d; }, [days]);
   const orders = (data?.orders || []).filter((o: any) => o.status !== "CANCELLED" && new Date(o.createdAt) >= since);
-  const sales = orders.reduce((s: number, o: any) => s + o.total, 0);
-  const collected = (data?.payments || []).filter((p: any) => new Date(p.createdAt) >= since).reduce((s: number, p: any) => s + (p.isRefund ? -p.amount : p.amount), 0);
+  const aggEarly: any = data?.aggregates?.ranges?.[range];
+  const sales = aggEarly ? aggEarly.sales : orders.reduce((s: number, o: any) => s + o.total, 0);
+  const collected = aggEarly ? aggEarly.collected : (data?.payments || []).filter((p: any) => new Date(p.createdAt) >= since).reduce((s: number, p: any) => s + (p.isRefund ? -p.amount : p.amount), 0);
+  const orderCount = aggEarly ? aggEarly.orderCount : orders.length;
   const prevSince = useMemo(() => { const d = new Date(since); d.setDate(d.getDate() - days); return d; }, [since, days]);
-  const prevSales = (data?.orders || []).filter((o: any) => o.status !== "CANCELLED" && new Date(o.createdAt) >= prevSince && new Date(o.createdAt) < since).reduce((s: number, o: any) => s + o.total, 0);
-  const salesChange = prevSales > 0 ? Math.round((sales - prevSales) / prevSales * 100) : null;
-  const daily = range === "Daily"
+  const prevSales = aggEarly ? aggEarly.prevSales : (data?.orders || []).filter((o: any) => o.status !== "CANCELLED" && new Date(o.createdAt) >= prevSince && new Date(o.createdAt) < since).reduce((s: number, o: any) => s + o.total, 0);
+  const salesChange = aggEarly ? aggEarly.salesChange : (prevSales > 0 ? Math.round((sales - prevSales) / prevSales * 100) : null);
+  const dailyLocal = range === "Daily"
     ? Array.from({ length: 24 }, (_, h) => ({ label: `${h}:00`, sales: orders.filter((o: any) => new Date(o.createdAt).getHours() === h).reduce((s: number, o: any) => s + o.total, 0) })).filter((x, i, a) => x.sales > 0 || (i > 8 && i < 24))
     : Array.from({ length: days }, (_, i) => {
     const d = new Date(since); d.setDate(d.getDate() + i);
     return { label: days === 1 ? "Today" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }),
       sales: orders.filter((o: any) => new Date(o.createdAt).toDateString() === d.toDateString()).reduce((s: number, o: any) => s + o.total, 0) };
   });
-  const topItems = useMemo(() => {
+  const daily: any[] = aggEarly ? aggEarly.daily : dailyLocal;
+  const topItemsLocal = useMemo(() => {
     const map: Record<string, { name: string; qty: number; revenue: number }> = {};
     for (const o of orders) for (const it of o.items) { map[it.nameSnapshot] ??= { name: it.nameSnapshot, qty: 0, revenue: 0 }; map[it.nameSnapshot].qty += it.quantity; map[it.nameSnapshot].revenue += it.priceSnapshot * it.quantity; }
     return Object.values(map).sort((a, b) => b.revenue - a.revenue).slice(0, 8);
   }, [orders]);
-  const payMix = useMemo(() => {
+  const topItems: any[] = aggEarly ? aggEarly.topItems : topItemsLocal;
+  const payMixLocal = useMemo(() => {
     const map: Record<string, number> = {};
     for (const p of (data?.payments || []).filter((x: any) => new Date(x.createdAt) >= since && !x.isRefund)) map[p.method] = (map[p.method] || 0) + p.amount;
     return Object.entries(map).map(([name, value]) => ({ name, value }));
   }, [data, since]);
-  const channels = ["DINE_IN", "TAKEAWAY", "DELIVERY"].map(c => ({ name: c === "DINE_IN" ? "Dine-in" : c === "TAKEAWAY" ? "Takeaway" : "Delivery", value: orders.filter((o: any) => o.channel === c).reduce((s: number, o: any) => s + o.total, 0), count: orders.filter((o: any) => o.channel === c).length }));
+  const payMix: any[] = aggEarly ? aggEarly.payMix : payMixLocal;
+  const channelsLocal = ["DINE_IN", "TAKEAWAY", "DELIVERY"].map(c => ({ name: c === "DINE_IN" ? "Dine-in" : c === "TAKEAWAY" ? "Takeaway" : "Delivery", value: orders.filter((o: any) => o.channel === c).reduce((s: number, o: any) => s + o.total, 0), count: orders.filter((o: any) => o.channel === c).length }));
+  // Server aggregates over ALL orders (bootstrap list is trimmed for speed)
+  const agg: any = data?.aggregates?.ranges?.[range];
+  const channels: any[] = agg ? agg.channels : channelsLocal;
   const colors = ["#d97706", "#059669", "#2563eb", "#9333ea"];
   return (
     <Page title="Reports" sub="Daily, weekly and monthly sales from real order data"
       actions={<Pills options={["Daily", "Weekly", "Monthly"]} value={range} onChange={setRange} />}>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        {[["Total Sales", sales, "Rs. "], ["Collected", collected, "Rs. "], ["Orders", orders.length, ""], ["Avg Order Value", orders.length ? Math.round(sales / orders.length) : 0, "Rs. "]].map(([k, v, p]: any) => (
+        {[["Total Sales", sales, moneySymbol()], ["Collected", collected, moneySymbol()], ["Orders", orderCount, ""], ["Avg Order Value", aggEarly ? aggEarly.avgOrderValue : (orders.length ? Math.round(sales / orders.length) : 0), moneySymbol()]].map(([k, v, p]: any) => (
           <div key={k} className={`${card} p-5`}><p className="text-xs font-bold uppercase tracking-wide opacity-60">{k}</p>
             <p className="mt-2 text-3xl font-extrabold"><CountUp to={v} prefix={p} /></p></div>
         ))}

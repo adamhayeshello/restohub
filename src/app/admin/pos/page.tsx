@@ -3,7 +3,7 @@
 
 import { useApp } from "@/lib/client";
 import { Page, card, Pills, input, label, btnPrimary, btnGhost, Confirm, Empty } from "@/components/ui";
-import { fmtPKR } from "@/lib/utils";
+import { fmtPKR, moneySymbol } from "@/lib/utils";
 import { useMemo, useState } from "react";
 import { create } from "zustand";
 import { motion, AnimatePresence } from "framer-motion";
@@ -57,12 +57,28 @@ function POS() {
   const tax = (subtotal - discount) * taxRate / 100;
   const service = serviceOn ? (subtotal - discount) * (data?.setting?.serviceChargeRate || 0) / 100 : 0;
   const total = subtotal - discount + tax + service;
+  // Recipe stock pre-check: warn before placing if stock is short.
+  const stockWarnings = (() => {
+    const need = new Map<string, { name: string; unit: string; required: number; available: number }>();
+    for (const l of cart.lines) {
+      const mi = (data?.menuItems || []).find((m: any) => m.id === l.menuItemId);
+      for (const r of mi?.recipe || []) {
+        const inv = (data?.inventory || []).find((i: any) => i.id === r.inventoryItemId);
+        if (!inv) continue;
+        const cur = need.get(inv.id) || { name: inv.name, unit: inv.unit, required: 0, available: inv.stockQty };
+        cur.required = Math.round((cur.required + r.quantity * l.quantity) * 100) / 100;
+        need.set(inv.id, cur);
+      }
+    }
+    return [...need.values()].filter(x => x.required > x.available);
+  })();
   const place = async () => {
     if (channel === "DINE_IN" && !tableId) { toast("Select a table first", false); return; }
     setBusy(true);
     try {
       const r = await act("createOrder", { channel, tableId: tableId || null, customerId: customerId || null, note: orderNote || undefined, serviceChargeEnabled: serviceOn, discountType: discountType || null, discountValue, items: cart.lines.map(l => ({ menuItemId: l.menuItemId, quantity: l.quantity, note: l.note || undefined })) });
       toast("Order " + r.number + " placed — sent to kitchen");
+      if (r.stockWarnings?.length) toast("Stock warning: " + r.stockWarnings.map((w: any) => `${w.name} needed ${w.required} ${w.unit}, had ${w.available}`).join("; "), false);
       cart.clear(); setDiscountType(""); setDiscountValue(0); setOrderNote("");
       /* stay on POS for split bill / receipt */
     } catch { /* toast */ } finally { setBusy(false); }
@@ -161,7 +177,7 @@ function POS() {
           <div className="mt-4 grid grid-cols-2 gap-2">
             <div><label className={label}>Discount</label>
               <select value={discountType} onChange={e => setDiscountType(e.target.value)} className={input}>
-                <option value="">None</option><option value="PERCENT">Percent %</option><option value="FIXED">Fixed Rs.</option>
+                <option value="">None</option><option value="PERCENT">Percent %</option><option value="FIXED">Fixed {moneySymbol().trim()}</option>
               </select></div>
             <div><label className={label}>Value</label><input type="number" min={0} value={discountValue} onChange={e => setDiscountValue(Number(e.target.value))} className={input} disabled={!discountType} /></div>
           </div>
@@ -172,6 +188,12 @@ function POS() {
             {service > 0 && <div className="flex justify-between"><span>Service charge</span><span>{fmtPKR(service)}</span></div>}
             <div className="flex justify-between text-lg font-extrabold"><span>Total</span><span>{fmtPKR(total)}</span></div>
           </div>
+          {stockWarnings.length > 0 && (
+            <p className="mt-4 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-900/20 px-3 py-2.5 text-sm font-semibold text-amber-800 dark:text-amber-200">
+              Stock warning: {stockWarnings.map(w => `${w.name} needs ${w.required} ${w.unit}, only ${w.available} in stock`).join("; ")}.
+              {(data?.setting?.stockPolicy || "WARN") === "BLOCK" ? " Orders are blocked until stock is added (Settings)." : " Order can still be placed; staff will be notified."}
+            </p>
+          )}
           <button disabled={busy || cart.lines.length === 0} onClick={place} className={`${btnPrimary} mt-4 w-full py-3`}>{busy ? "Placing order…" : "Place Order → Kitchen"}</button>
           {cart.lines.length > 0 && <button onClick={() => setConfirmClear(true)} className={`${btnGhost} mt-2 w-full`}>Clear cart</button>}
           <div className="mt-4 space-y-3 rounded-2xl border border-amber-900/10 dark:border-white/10 p-3">

@@ -5,7 +5,7 @@
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { put, get } from "@vercel/blob";
+import { put, get, list, del } from "@vercel/blob";
 import { AsyncLocalStorage } from "async_hooks";
 
 const FILE = path.join(process.cwd(), "data", "db.json");
@@ -13,7 +13,7 @@ const BLOB_PATH = "restohub/db.json";
 const useBlob = () => !!process.env.BLOB_READ_WRITE_TOKEN;
 type Row = Record<string, any>;
 type Store = Record<string, Row[]>;
-const TABLES = ["meta","role","restaurant","branch","user","staff","category","menuItem","inventoryItem","recipeIngredient","diningTable","customer","order","orderItem","payment","notification","setting","activityLog","heldOrder"];
+const TABLES = ["meta","role","restaurant","branch","user","staff","category","menuItem","inventoryItem","recipeIngredient","diningTable","customer","order","orderItem","payment","notification","setting","activityLog","heldOrder","notificationRead","rateLimit"];
 const RELATIONS: Record<string, Record<string, { table: string; fk: string; many?: boolean }>> = {
   category: { items: { table: "menuItem", fk: "categoryId", many: true } },
   menuItem: { category: { table: "category", fk: "categoryId" }, recipe: { table: "recipeIngredient", fk: "menuItemId", many: true } },
@@ -73,11 +73,11 @@ async function loadFresh(): Promise<Store> {
 }
 let loadPromise: Promise<Store> | null = null;
 async function load(): Promise<Store> {
-  // Read cache 2s + in-flight dedupe: bootstrap fires ~14 parallel queries;
+  // Read cache 5s + in-flight dedupe: bootstrap fires ~14 parallel queries;
   // without dedupe each one started its own fresh Blob read (stampede),
   // churning the global store/etag and starving the mutation queue.
   // Mutations are unaffected — withBatch always starts from loadFresh().
-  if (store && (dirty || txActive || txContext.getStore() || Date.now() - loadedAt < 2000)) return store;
+  if (store && (dirty || txActive || txContext.getStore() || Date.now() - loadedAt < 5000)) return store;
   if (loadPromise) return loadPromise;
   loadPromise = (async () => {
     store = await loadFresh();
@@ -260,6 +260,68 @@ function model(table: string) {
     },
     async count({ where = {} }: any = {}) { const s = await load(); return s[table].filter(r => match(r, where)).length; },
   };
+}
+
+// ---- Backup / export / import helpers (Batch 1 audit fixes) ----
+// Export: deep copy of every table except volatile rate-limit rows and the
+// session secret (never leaves the server in a downloadable file).
+export async function exportTables(): Promise<Record<string, Row[]>> {
+  const s = await loadFresh(); store = s; loadedAt = Date.now();
+  const out: Record<string, Row[]> = {};
+  for (const t of TABLES) {
+    if (t === "rateLimit") continue;
+    out[t] = JSON.parse(JSON.stringify(s[t] || []));
+  }
+  out.meta = (out.meta || []).filter(r => r.id !== "sessionSecret");
+  return out;
+}
+// Import: replace all tables with the uploaded snapshot. The current
+// session secret is preserved so signed-in sessions survive a restore.
+export function replaceTables(tables: Record<string, any>) {
+  if (!store) throw new Error("Store not loaded");
+  const secret = (store.meta || []).find(r => r.id === "sessionSecret");
+  for (const t of TABLES) {
+    if (t === "rateLimit") { store[t] = []; continue; }
+    store[t] = Array.isArray(tables[t]) ? JSON.parse(JSON.stringify(tables[t])) : [];
+  }
+  normalize(store);
+  if (secret) {
+    store.meta = store.meta.filter(r => r.id !== "sessionSecret");
+    store.meta.push(secret);
+  }
+  dirty = true;
+}
+let backupCheckAt = 0;
+// Automatic daily snapshot: lazy, once per day, triggered from bootstrap.
+// Blob: restohub/backups/YYYY-MM-DD.json, keep last 7. Local: data/backups/.
+export async function ensureDailyBackup(): Promise<void> {
+  const today = new Date().toISOString().slice(0, 10);
+  if (Date.now() - backupCheckAt < 60_000) return;
+  backupCheckAt = Date.now();
+  const s = await load();
+  const marker = (s.meta || []).find(r => r.id === "dailyBackup");
+  if (marker?.date === today) return;
+  await withBatch(async () => {
+    const again = await db.meta.findUnique({ where: { id: "dailyBackup" } }).catch(() => null);
+    if (again?.date === today) return;
+    const snapshot = JSON.stringify(store);
+    if (useBlob()) {
+      await put(`restohub/backups/${today}.json`, snapshot, { access: "private", allowOverwrite: true, contentType: "application/json", cacheControlMaxAge: 0 });
+      try {
+        const listed: any = await list({ prefix: "restohub/backups/" });
+        const blobs = (listed?.blobs || []).sort((a: any, b: any) => String(b.pathname).localeCompare(String(a.pathname)));
+        for (const b of blobs.slice(7)) await del(b.url).catch(() => null);
+      } catch { /* pruning is best-effort */ }
+    } else {
+      const dir = path.join(process.cwd(), "data", "backups");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, today + ".json"), snapshot);
+      const files = fs.readdirSync(dir).filter(f => f.endsWith(".json")).sort().reverse();
+      for (const f of files.slice(7)) fs.unlinkSync(path.join(dir, f));
+    }
+    if (again) await db.meta.update({ where: { id: "dailyBackup" }, data: { date: today } });
+    else await db.meta.create({ data: { id: "dailyBackup", date: today } });
+  });
 }
 export const db: any = Object.fromEntries(TABLES.map(t => [t, model(t)]));
 export const RID = "restohub-main";

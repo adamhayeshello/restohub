@@ -9,7 +9,7 @@ import AnimatedList, { AnimatedItem } from "@/components/reactbits/AnimatedList"
 import { Bell, ReceiptText, Boxes, CreditCard, Armchair, ChevronRight } from "lucide-react";
 const icons: Record<string, any> = { ORDER: ReceiptText, STOCK: Boxes, PAYMENT: CreditCard, TABLE: Armchair };
 const typeLabel: Record<string, string> = { ORDER: "Order", STOCK: "Low stock", PAYMENT: "Payment", TABLE: "Table" };
-const rs = (v: number) => "Rs. " + Math.round(v || 0).toLocaleString();
+import { fmtPKR as rs } from "@/lib/utils";
 
 function related(data: any, n: any) {
   const text = `${n.title} ${n.body}`;
@@ -43,12 +43,12 @@ function Notifications() {
   async function open(n: any) {
     setSelected(n);
     if (!n.isRead) {
-      try { await act("markNotificationRead", { id: n.id }); } catch { toast("Could not mark as read", false); }
+      try { await act("markNotificationRead", { id: n.id }, { optimistic: (d: any) => ({ ...d, notifications: (d.notifications || []).map((x: any) => x.id === n.id ? { ...x, isRead: true } : x) }) }); } catch { toast("Could not mark as read", false); }
     }
   }
   async function markAll() {
     setMarkingAll(true);
-    try { await act("markNotificationsRead"); toast("All notifications marked read"); }
+    try { await act("markNotificationsRead", {}, { optimistic: (d: any) => ({ ...d, notifications: (d.notifications || []).map((x: any) => ({ ...x, isRead: true })) }) }); toast("All notifications marked read"); }
     catch { toast("Could not mark all read", false); }
     finally { setMarkingAll(false); }
   }

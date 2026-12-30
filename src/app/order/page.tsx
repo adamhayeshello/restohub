@@ -2,7 +2,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-const rs = (n: number) => "Rs. " + Math.round(n).toLocaleString();
+import { currencySymbol } from "@/lib/currency";
+let activeCurrency = "PKR";
+const rs = (n: number) => currencySymbol(activeCurrency) + Math.round(n).toLocaleString();
 // Safe JSON: empty/non-JSON responses never surface raw parse errors
 async function safeJson(r: Response): Promise<any> { const t = await r.text().catch(() => ""); if (!t) return {}; try { return JSON.parse(t); } catch { return {}; } }
 
@@ -17,6 +19,7 @@ export default function OrderPage() {
   const [placed, setPlaced] = useState<any>(null);
   const [recent, setRecent] = useState<any[]>([]); // ALL active orders pinned
   const [myIds, setMyIds] = useState<string[]>([]);
+  const [editTokens, setEditTokens] = useState<Record<string, string>>({});
   const [recentOpen, setRecentOpen] = useState(false); // default OFF on all sizes; user opens when needed
   const [editing, setEditing] = useState<any>(null); // pinned order being edited
   const [editItems, setEditItems] = useState<Record<string, number>>({});
@@ -31,7 +34,7 @@ export default function OrderPage() {
   const load = useCallback(async () => {
     try {
     const r = await fetch("/api/public", { cache: "no-store" });
-    if (r.ok) { const j = await safeJson(r); if (j && j.menuItems) setData(j); }
+    if (r.ok) { const j = await safeJson(r); if (j && j.menuItems) { activeCurrency = j.currency || "PKR"; setData(j); } }
     } catch { /* keep current menu; next poll retries */ }
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -48,10 +51,15 @@ export default function OrderPage() {
     const activeIdSet = new Set(active.map((o: any) => o.id));
     const mine = ids.filter(id => activeIdSet.has(id));
     if (mine.length !== ids.length) localStorage.setItem("rh-recent-orders", JSON.stringify(mine));
+    let tokens: Record<string, string> = {};
+    try { tokens = JSON.parse(localStorage.getItem("rh-edit-tokens") || "{}"); } catch { tokens = {}; }
+    const kept = Object.fromEntries(Object.entries(tokens).filter(([id]) => activeIdSet.has(id)));
+    if (Object.keys(kept).length !== Object.keys(tokens).length) localStorage.setItem("rh-edit-tokens", JSON.stringify(kept));
+    setEditTokens(kept);
     setMyIds(mine);
     setRecent(active);
   }, []);
-  useEffect(() => { fetchRecent(); const t = setInterval(fetchRecent, 4000); return () => clearInterval(t); }, [fetchRecent]);
+  useEffect(() => { fetchRecent(); const t = setInterval(fetchRecent, 6000); return () => clearInterval(t); }, [fetchRecent]);
 
   // Live order tracking after placing
   useEffect(() => {
@@ -59,7 +67,7 @@ export default function OrderPage() {
     const t = setInterval(async () => {
       const r = await fetch("/api/public?orderId=" + placed.orderId, { cache: "no-store" });
       if (r.ok) { const j = await safeJson(r); if (j.order) setPlaced((p: any) => ({ ...p, ...j.order })); }
-    }, 4000);
+    }, 6000);
     return () => clearInterval(t);
   }, [placed?.orderId]);
 
@@ -93,6 +101,12 @@ export default function OrderPage() {
       try {
         const ids = JSON.parse(localStorage.getItem("rh-recent-orders") || "[]");
         localStorage.setItem("rh-recent-orders", JSON.stringify([j.orderId, ...ids.filter((x: string) => x !== j.orderId)]));
+        if (j.editToken) {
+          const tokens = JSON.parse(localStorage.getItem("rh-edit-tokens") || "{}");
+          tokens[j.orderId] = j.editToken;
+          localStorage.setItem("rh-edit-tokens", JSON.stringify(tokens));
+          setEditTokens(tokens);
+        }
       } catch { /* storage unavailable */ }
       setOrderKey(""); fetchRecent();
       resetForm();
@@ -111,7 +125,7 @@ export default function OrderPage() {
     if (!editing) return;
     setSavingEdit(true); setEditError("");
     try {
-      const body: any = { action: "editOrder", orderId: editing.id, note: editNote };
+      const body: any = { action: "editOrder", orderId: editing.id, editToken: editTokens[editing.id], note: editNote };
       if (editing.channel === "DINE_IN") body.tableId = editTableId || null;
       if (editing.itemsEditable) {
         const lines = Object.entries(editItems).filter(([, q]) => q > 0).map(([menuItemId, quantity]) => ({ menuItemId, quantity }));
@@ -271,7 +285,7 @@ export default function OrderPage() {
                     {o.pinExpiresAt && <p className="mt-1 text-xs opacity-70">📌 Expires in {Math.max(0, Math.ceil((new Date(o.pinExpiresAt).getTime() - Date.now()) / 60000))} min</p>}
                     {o.overpaidAmount > 0 && <p className="mt-1 text-xs font-semibold text-emerald-300">Overpaid {rs(o.overpaidAmount)} — refund/adjust at counter</p>}
                     {o.balanceDue > 0 && o.paidAmount > 0 && <p className="mt-1 text-xs font-semibold text-[#c9a86a]">Balance due {rs(o.balanceDue)}</p>}
-                    {o.editable && <button onClick={() => openEdit(o)} className="mt-3 w-full rounded-full bg-[#f5ead9] text-[#2b1d12] py-2 text-sm font-semibold hover:bg-white transition">✏️ Edit order</button>}
+                    {o.editable && editTokens[o.id] && <button onClick={() => openEdit(o)} className="mt-3 w-full rounded-full bg-[#f5ead9] text-[#2b1d12] py-2 text-sm font-semibold hover:bg-white transition">✏️ Edit order</button>}
                   </article>
                 ))}
               </div>

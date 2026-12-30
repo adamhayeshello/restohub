@@ -7,7 +7,7 @@ import CountUp from "@/components/reactbits/CountUp";
 import SpotlightCard from "@/components/reactbits/SpotlightCard";
 import AnimatedList, { AnimatedItem } from "@/components/reactbits/AnimatedList";
 import TablesSection from "@/components/tables-section";
-import { fmtPKR } from "@/lib/utils";
+import { fmtPKR, moneySymbol } from "@/lib/utils";
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import { motion } from "framer-motion";
@@ -19,12 +19,14 @@ function Dashboard() {
   const [range, setRange] = useState("Today");
   const [filter, setFilter] = useState("All");
   const orders = data?.orders || [];
+  const agg: any = data?.aggregates?.dashboard; // server totals over ALL orders
   const today = new Date().toDateString();
   const todayOrders = orders.filter((o: any) => new Date(o.createdAt).toDateString() === today && o.status !== "CANCELLED");
-  const salesToday = todayOrders.reduce((s: number, o: any) => s + o.total, 0);
+  const salesToday = agg ? agg.salesToday : todayOrders.reduce((s: number, o: any) => s + o.total, 0);
   const active = orders.filter((o: any) => ["CONFIRMED","PREPARING","READY","SERVED"].includes(o.status));
   const occupied = (data?.tables || []).filter((t: any) => t.status === "OCCUPIED").length;
-  const chart = useMemo(() => {
+  const chart: any[] = useMemo(() => {
+    if (agg) return range === "Today" ? agg.chartToday : agg.chartWeek;
     if (range === "Today") {
       const hours = Array.from({ length: 12 }, (_, i) => ({ label: `${10 + i}:00`, sales: 0 }));
       for (const o of todayOrders) { const h = new Date(o.createdAt).getHours() - 10; if (h >= 0 && h < 12) hours[h].sales += o.total; }
@@ -35,8 +37,9 @@ function Dashboard() {
       const sales = orders.filter((o: any) => new Date(o.createdAt).toDateString() === d.toDateString() && o.status !== "CANCELLED").reduce((s: number, o: any) => s + o.total, 0);
       return { label: d.toLocaleDateString("en-GB", { weekday: "short" }), sales };
     });
-  }, [range, orders, todayOrders]);
-  const donut = useMemo(() => {
+  }, [range, orders, todayOrders, agg]);
+  const donut: any[] = useMemo(() => {
+    if (agg) return agg.categorySales;
     const map: Record<string, number> = {};
     for (const o of orders.filter((x: any) => x.status !== "CANCELLED"))
       for (const it of o.items) {
@@ -45,19 +48,20 @@ function Dashboard() {
         map[cat] = (map[cat] || 0) + it.priceSnapshot * it.quantity;
       }
     return Object.entries(map).map(([name, value]) => ({ name, value }));
-  }, [orders, data]);
-  const popular = useMemo(() => {
+  }, [orders, data, agg]);
+  const popular: any[] = useMemo(() => {
+    if (agg) return agg.popular;
     const map: Record<string, { name: string; qty: number; revenue: number }> = {};
     for (const o of orders.filter((x: any) => x.status !== "CANCELLED"))
       for (const it of o.items) { map[it.nameSnapshot] ??= { name: it.nameSnapshot, qty: 0, revenue: 0 }; map[it.nameSnapshot].qty += it.quantity; map[it.nameSnapshot].revenue += it.priceSnapshot * it.quantity; }
     return Object.values(map).sort((a, b) => b.qty - a.qty).slice(0, 5);
-  }, [orders]);
+  }, [orders, agg]);
   const lowStock = (data?.inventory || []).filter((i: any) => i.stockQty <= i.reorderLevel);
   const liveOrders = active.filter((o: any) => filter === "All" || o.status === filter.toUpperCase());
   const kpis = [
-    { label: "Today's Sales", value: salesToday, prefix: "Rs. ", icon: TrendingUp, note: "Live · " + (data?.setting?.currency || "PKR") },
-    { label: "Orders Today", value: todayOrders.length, prefix: "", icon: ReceiptText, note: "Dine-in, takeaway + online" },
-    { label: "Active Orders", value: active.length, prefix: "", icon: Flame, note: "In kitchen / serving" },
+    { label: "Today's Sales", value: salesToday, prefix: moneySymbol(), icon: TrendingUp, note: "Live · " + (data?.setting?.currency || "PKR") },
+    { label: "Orders Today", value: agg ? agg.ordersToday : todayOrders.length, prefix: "", icon: ReceiptText, note: "Dine-in, takeaway + online" },
+    { label: "Active Orders", value: agg ? agg.activeCount : active.length, prefix: "", icon: Flame, note: "In kitchen / serving" },
     { label: "Tables Busy", value: occupied, prefix: "", suffix: ` / ${(data?.tables || []).length}`, icon: Armchair, note: "Live floor status" },
   ];
   const colors = ["#d97706", "#059669", "#2563eb", "#9333ea", "#dc2626", "#0891b2"];

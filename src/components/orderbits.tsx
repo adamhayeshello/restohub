@@ -7,7 +7,7 @@ import { fmtPKR } from "@/lib/utils";
 import { Printer } from "lucide-react";
 
 export function PaymentModal({ order, onClose, refund = false }: { order: any; onClose: () => void; refund?: boolean }) {
-  const { act, toast } = useApp();
+  const { data, act, toast } = useApp();
   const balance = Math.max(0, order.total - order.paidAmount);
   const [amount, setAmount] = useState(refund ? order.paidAmount : balance);
   const [method, setMethod] = useState("CASH");
@@ -22,7 +22,7 @@ export function PaymentModal({ order, onClose, refund = false }: { order: any; o
         <div className="rounded-xl bg-amber-50 dark:bg-white/5 p-3"><p className="text-xs opacity-60">Balance</p><b className={balance > 0 ? "text-red-600" : "text-emerald-600"}>{fmtPKR(balance)}</b></div>
       </div>
       <div className="space-y-3">
-        <div><label className={label}>Amount (PKR)</label><input type="number" min={1} value={amount} onChange={e => setAmount(Number(e.target.value))} className={input} /></div>
+        <div><label className={label}>Amount ({data?.setting?.currency || "PKR"})</label><input type="number" min={1} value={amount} onChange={e => setAmount(Number(e.target.value))} className={input} /></div>
         <div><label className={label}>Method</label>
           <select value={method} onChange={e => setMethod(e.target.value)} className={input}>
             <option value="CASH">Cash</option><option value="CARD">Card</option><option value="BANK">Bank Transfer</option><option value="OTHER">Other</option>
@@ -104,9 +104,9 @@ export function OrderDetail({ order, onClose }: { order: any; onClose: () => voi
         <p key={p.id} className="py-1 opacity-80">{p.isRefund ? "Refund" : "Payment"} · {p.method} · {fmtPKR(p.amount)} · {new Date(p.createdAt).toLocaleString("en-GB")}{p.reason ? ` · ${p.reason}` : ""}</p>))}</div>}
       <div className="mt-5 flex flex-wrap justify-end gap-2">
         <button className={btnGhost} onClick={() => setReceipt(true)}>Receipt</button>
-        {fresh.paidAmount > 0 && ["OWNER","MANAGER"].includes(data?.user?.role) && <button className={btnGhost} onClick={() => setRefund(true)}>Refund</button>}
+        {fresh.paidAmount > 0 && (data?.user?.isSuperAdmin || (data?.user?.permissions?.actions || []).includes("refund")) && <button className={btnGhost} onClick={() => setRefund(true)}>Refund</button>}
         {fresh.paymentStatus !== "PAID" && fresh.status !== "CANCELLED" && <button className={btnPrimary} onClick={() => setPay(true)}>Record Payment</button>}
-        {nextLabel[fresh.status] && <button className={btnPrimary} onClick={async () => { try { await act("advanceOrder", { orderId: fresh.id }); toast("Order " + fresh.number + " advanced"); } catch {} }}>{nextLabel[fresh.status]}</button>}
+        {nextLabel[fresh.status] && <button className={btnPrimary} onClick={async () => { const flow: Record<string,string> = { CONFIRMED: "PREPARING", PREPARING: "READY", READY: "SERVED", SERVED: "COMPLETED" }; try { await act("advanceOrder", { orderId: fresh.id }, { optimistic: (d: any) => ({ ...d, orders: (d.orders || []).map((x: any) => x.id === fresh.id ? { ...x, status: flow[x.status] || x.status } : x) }) }); toast("Order " + fresh.number + " advanced"); } catch {} }}>{nextLabel[fresh.status]}</button>}
       </div>
       {pay && <PaymentModal order={fresh} onClose={() => setPay(false)} />}
       {refund && <PaymentModal order={fresh} refund onClose={() => setRefund(false)} />}

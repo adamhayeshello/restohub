@@ -4,7 +4,9 @@ import { db, RID, money, withBatch } from "@/lib/db";
 import { ensureSeed } from "@/lib/seed";
 import { currentUser, hasModule, hasAction } from "@/lib/auth";
 import bcrypt from "bcryptjs";
-import { sanitizePermissions } from "@/lib/permissions";
+import { sanitizePermissions, MODULE_KEYS, ACTION_KEYS } from "@/lib/permissions";
+import { currencySymbol } from "@/lib/currency";
+import crypto from "crypto";
 import { estimateTimes, autoCompleteDue, queueDelayFor } from "@/lib/timing";
 import { nextOrderNumber } from "@/lib/order-number";
 
@@ -14,6 +16,23 @@ async function notify(type: string, title: string, body: string) {
 }
 async function log(actor: string, action: string, detail: string) {
   await db.activityLog.create({ data: { restaurantId: RID, actorName: actor, action, detail } });
+}
+async function sym(): Promise<string> {
+  const s = await db.setting.findUnique({ where: { restaurantId: RID } }).catch(() => null);
+  return currencySymbol(s?.currency);
+}
+// Recipe stock check: returns lines where required stock exceeds available.
+async function stockShortages(lines: { menuItemId: string; quantity: number }[]) {
+  const need = new Map<string, { name: string; unit: string; required: number; available: number }>();
+  for (const line of lines) {
+    const recipe = await db.recipeIngredient.findMany({ where: { menuItemId: line.menuItemId }, include: { inventoryItem: true } });
+    for (const r of recipe) {
+      const cur = need.get(r.inventoryItemId) || { name: r.inventoryItem.name, unit: r.inventoryItem.unit, required: 0, available: r.inventoryItem.stockQty };
+      cur.required = money(cur.required + r.quantity * line.quantity);
+      need.set(r.inventoryItemId, cur);
+    }
+  }
+  return [...need.values()].filter(x => x.required > x.available);
 }
 async function syncPayment(orderId: string) {
   const o = await db.order.findUnique({ where: { id: orderId }, include: { payments: true } });
@@ -75,6 +94,9 @@ async function handlePost(body: any) {
         const taxAmount = money((subtotal - discountAmount) * taxRate / 100);
         const serviceCharge = p.serviceChargeEnabled ? money((subtotal - discountAmount) * (setting?.serviceChargeRate || 0) / 100) : 0;
         const total = money(subtotal - discountAmount + taxAmount + serviceCharge);
+        const shortages = await stockShortages(p.items);
+        if (shortages.length && (setting?.stockPolicy || "WARN") === "BLOCK")
+          return err("Not enough stock: " + shortages.map(x => `${x.name} needs ${x.required} ${x.unit}, only ${x.available} left`).join("; ") + ".", 409);
         const number = await nextOrderNumber(setting?.orderPrefix);
         const est = estimateTimes(p.items.map(i => ({ prepMinutes: byId[i.menuItemId].prepMinutes, quantity: i.quantity })), new Date(), await queueDelayFor(p.items.map(i => byId[i.menuItemId].station)));
         const order = await db.order.create({ data: {
@@ -82,13 +104,16 @@ async function handlePost(body: any) {
           restaurantId: RID, number, channel: p.channel, tableId: p.tableId || null, customerId: p.customerId || null,
           status: "CONFIRMED", subtotal, discountType: p.discountType || null, discountValue: p.discountValue, discountAmount,
           taxRate, taxAmount, serviceCharge, total, note: p.note || null, createdByName: user.name,
+          editTokenHash: crypto.createHash("sha256").update(crypto.randomBytes(32).toString("base64url")).digest("hex"),
           items: { create: p.items.map(i => ({ menuItemId: i.menuItemId, nameSnapshot: byId[i.menuItemId].name, priceSnapshot: byId[i.menuItemId].price, quantity: i.quantity, note: i.note || null, station: byId[i.menuItemId].station })) },
         }});
         await deductStock(order.id);
         if (p.tableId) await db.diningTable.update({ where: { id: p.tableId }, data: { status: "OCCUPIED" } });
-        await notify("ORDER", "New order " + number, `${p.channel === "DINE_IN" ? "Dine-in" : "Takeaway"} order placed — Rs. ${Math.round(total).toLocaleString()}.`);
+        await notify("ORDER", "New order " + number, `${p.channel === "DINE_IN" ? "Dine-in" : "Takeaway"} order placed — ${await sym()}${Math.round(total).toLocaleString()}.`);
+        if (shortages.length) await notify("STOCK", "Stock short on order " + number, shortages.map(x => `${x.name}: needed ${x.required} ${x.unit}, had ${x.available}`).join("; ") + ". Order was still placed (warn mode).");
         await log(user.name, "ORDER_CREATED", number);
-        return NextResponse.json({ ok: true, orderId: order.id, number, ...est });
+        if (discountAmount > 0) await log(user.name, "DISCOUNT", `${number} discount ${await sym()}${Math.round(discountAmount)} (${p.discountType} ${p.discountValue})`);
+        return NextResponse.json({ ok: true, orderId: order.id, number, stockWarnings: shortages, ...est });
       }
       case "advanceOrder": {
         if (!need("orders") && !need("kitchen")) return err("Not allowed.", 403);
@@ -109,7 +134,7 @@ async function handlePost(body: any) {
             if (open === 0) await db.diningTable.update({ where: { id: o.tableId }, data: { status: "AVAILABLE" } }); // completion frees the table
           }
           const balance = money(o.total - o.paidAmount);
-          await notify("ORDER", "Order completed " + o.number, balance > 0 ? `Completed from kitchen. Payment balance due: Rs. ${Math.round(balance).toLocaleString()}.` : "Order completed and fully paid.");
+          await notify("ORDER", "Order completed " + o.number, balance > 0 ? `Completed from kitchen. Payment balance due: ${await sym()}${Math.round(balance).toLocaleString()}.` : "Order completed and fully paid.");
         }
         await log(user.name, "ORDER_" + next, o.number);
         return NextResponse.json({ ok: true, status: next });
@@ -160,11 +185,11 @@ async function handlePost(body: any) {
           if (!can("refund")) return err("Your role cannot record refunds.", 403);
           if (!p.reason) return err("Refund reason is required.");
           if (p.amount > o.paidAmount) return err("Refund cannot exceed paid amount.");
-        } else if (p.amount > money(o.total - o.paidAmount) + 0.01) return err("Amount exceeds balance Rs. " + Math.round(o.total - o.paidAmount).toLocaleString());
+        } else if (p.amount > money(o.total - o.paidAmount) + 0.01) return err("Amount exceeds balance " + (await sym()) + Math.round(o.total - o.paidAmount).toLocaleString());
         await db.payment.create({ data: { restaurantId: RID, orderId: p.orderId, method: p.method, amount: money(p.amount), reference: p.reference || null, isRefund: p.isRefund, reason: p.reason || null, createdByName: user.name } });
         const updated = await syncPayment(p.orderId);
-        await notify("PAYMENT", (p.isRefund ? "Refund" : "Payment") + " — " + o.number, `Rs. ${Math.round(p.amount).toLocaleString()} via ${p.method}. Status: ${updated?.paymentStatus}.`);
-        await log(user.name, p.isRefund ? "REFUND" : "PAYMENT", `${o.number} Rs.${Math.round(p.amount)} ${p.method}`);
+        await notify("PAYMENT", (p.isRefund ? "Refund" : "Payment") + " — " + o.number, `${await sym()}${Math.round(p.amount).toLocaleString()} via ${p.method}. Status: ${updated?.paymentStatus}.`);
+        await log(user.name, p.isRefund ? "REFUND" : "PAYMENT", `${o.number} ${await sym()}${Math.round(p.amount)} ${p.method}${p.isRefund && p.reason ? " — reason: " + p.reason : ""}`);
         await autoCompleteDue();
         const after = await db.order.findUnique({ where: { id: p.orderId } });
         return NextResponse.json({ ok: true, paymentStatus: updated?.paymentStatus, paidAmount: updated?.paidAmount, orderStatus: after?.status });
@@ -189,7 +214,10 @@ async function handlePost(body: any) {
         const p = z.object({ id: z.string().optional(), name: z.string().min(1), categoryId: z.string(), price: z.number().min(0), station: z.string(), dietaryTags: z.string().default(""), prepMinutes: z.number().int().min(1).default(10), description: z.string().optional(), isAvailable: z.boolean().default(true),
           recipe: z.array(z.object({ inventoryItemId: z.string(), quantity: z.number().positive() })).default([]) }).parse(payload);
         const data = { restaurantId: RID, name: p.name, categoryId: p.categoryId, price: p.price, station: p.station, dietaryTags: p.dietaryTags, prepMinutes: p.prepMinutes, description: p.description || null, isAvailable: p.isAvailable };
+        const beforeItem = p.id ? await db.menuItem.findUnique({ where: { id: p.id } }) : null;
         const item = p.id ? await db.menuItem.update({ where: { id: p.id }, data }) : await db.menuItem.create({ data });
+        if (beforeItem && beforeItem.price !== p.price)
+          await log(user.name, "PRICE_CHANGED", `${p.name}: ${await sym()}${Math.round(beforeItem.price)} -> ${await sym()}${Math.round(p.price)}`);
         await db.recipeIngredient.deleteMany({ where: { menuItemId: item.id } });
         for (const r of p.recipe) await db.recipeIngredient.create({ data: { menuItemId: item.id, inventoryItemId: r.inventoryItemId, quantity: r.quantity } });
         await log(user.name, "MENU_ITEM_SAVED", p.name);
@@ -274,6 +302,33 @@ async function handlePost(body: any) {
         if (p.roleId) { roleRow = await db.role.findUnique({ where: { id: p.roleId } }); if (!roleRow) return err("Selected role no longer exists."); }
         const roleName = roleRow ? roleRow.name : (p.role || "Staff");
         const existing = p.id ? await db.staff.findUnique({ where: { id: p.id } }) : null;
+        // Privilege-escalation block: only Super Admin assigns Super
+        // Admin/Admin (or an all-permissions role), edits such accounts,
+        // or changes their own role. Others may only assign roles whose
+        // permissions are a subset of their own.
+        if (!user.isSuperAdmin) {
+          const targetPerms = roleRow ? sanitizePermissions(roleRow.permissions) : null;
+          const fullAccess = targetPerms && MODULE_KEYS.every(m => targetPerms.modules.includes(m)) && ACTION_KEYS.every(a => targetPerms.actions.includes(a));
+          if (roleRow && (roleRow.key === "SUPER_ADMIN" || roleRow.key === "ADMIN" || fullAccess))
+            return err("Only Super Admin can assign Super Admin or Admin roles.", 403);
+          if (targetPerms && (!targetPerms.modules.every(m => user.permissions.modules.includes(m)) || !targetPerms.actions.every(a => user.permissions.actions.includes(a))))
+            return err("You cannot assign a role with more access than your own.", 403);
+          if (existing?.roleId) {
+            const curRole = await db.role.findUnique({ where: { id: existing.roleId } });
+            if (curRole && (curRole.key === "SUPER_ADMIN" || curRole.key === "ADMIN"))
+              return err("Only Super Admin can edit Super Admin or Admin accounts.", 403);
+          }
+          if (existing?.userId && existing.userId === user.id && (p.roleId || null) !== (existing.roleId || null))
+            return err("You cannot change your own role.", 403);
+          if (p.email) {
+            const acctByEmail = await db.user.findUnique({ where: { email: p.email.toLowerCase().trim() } });
+            if (acctByEmail && acctByEmail.id !== existing?.userId) {
+              const acctRole = acctByEmail.roleId ? await db.role.findUnique({ where: { id: acctByEmail.roleId } }) : null;
+              if (acctRole && (acctRole.key === "SUPER_ADMIN" || acctRole.key === "ADMIN"))
+                return err("Only Super Admin can edit Super Admin or Admin accounts.", 403);
+            }
+          }
+        }
         const s = p.id ? await db.staff.update({ where: { id: p.id }, data: { name: p.name, role: roleName, roleId: p.roleId || null, phone: p.phone || null, status: p.status } })
           : await db.staff.create({ data: { restaurantId: RID, name: p.name, role: roleName, roleId: p.roleId || null, phone: p.phone || null, status: p.status } });
         // Optional login account linked to this staff member
@@ -293,6 +348,8 @@ async function handlePost(body: any) {
           await db.staff.update({ where: { id: s.id }, data: { userId: acct.id, email } });
         }
         await log(user.name, "STAFF_SAVED", p.name + " — " + roleName);
+        if ((existing?.roleId || null) !== (p.roleId || null))
+          await log(user.name, "ROLE_ASSIGNED", `${p.name} assigned role ${roleName}`);
         return NextResponse.json({ ok: true, id: s.id });
       }
       case "saveRole": {
@@ -329,26 +386,39 @@ async function handlePost(body: any) {
       case "deleteStaff": {
         if (!need("staff")) return err("Not allowed.", 403);
         const st = await db.staff.findUnique({ where: { id: payload.id } });
+        if (!user.isSuperAdmin && st?.roleId) {
+          const curRole = await db.role.findUnique({ where: { id: st.roleId } });
+          if (curRole && (curRole.key === "SUPER_ADMIN" || curRole.key === "ADMIN"))
+            return err("Only Super Admin can deactivate Super Admin or Admin accounts.", 403);
+        }
+        if (st?.userId && st.userId === user.id) return err("You cannot deactivate your own account.", 403);
         await db.staff.update({ where: { id: payload.id }, data: { status: "INACTIVE" } });
         if (st?.userId) await db.user.update({ where: { id: st.userId }, data: { isActive: false } }).catch(() => null);
         return NextResponse.json({ ok: true });
       }
       case "saveSettings": {
         if (!need("settings")) return err("Not allowed.", 403);
-        const p = z.object({ restaurantName: z.string().min(1), currency: z.string().min(1), taxEnabled: z.boolean(), taxRate: z.number().min(0).max(100), serviceChargeRate: z.number().min(0).max(100), receiptFooter: z.string(), orderPrefix: z.string().min(1).max(6) }).parse(payload);
+        const p = z.object({ restaurantName: z.string().min(1), currency: z.string().min(1), taxEnabled: z.boolean(), taxRate: z.number().min(0).max(100), serviceChargeRate: z.number().min(0).max(100), receiptFooter: z.string(), orderPrefix: z.string().min(1).max(6), stockPolicy: z.enum(["WARN", "BLOCK"]).default("WARN") }).parse(payload);
+        const prevSetting = await db.setting.findUnique({ where: { restaurantId: RID } });
         await db.setting.update({ where: { restaurantId: RID }, data: p });
-        await log(user.name, "SETTINGS", "Settings updated");
+        const changes = prevSetting ? Object.entries(p).filter(([k, v]) => (prevSetting as any)[k] !== v).map(([k, v]) => `${k}=${v}`) : [];
+        await log(user.name, "SETTINGS", "Settings updated" + (changes.length ? ": " + changes.join(", ") : ""));
         return NextResponse.json({ ok: true });
       }
       case "markNotificationsRead": {
         if (!need("notifications")) return err("Not allowed.", 403);
-        await db.notification.updateMany({ where: { restaurantId: RID, isRead: false }, data: { isRead: true } });
+        // Per-user read state: only this user's view changes.
+        const all = await db.notification.findMany({ where: { restaurantId: RID }, orderBy: { createdAt: "desc" }, take: 200 });
+        const mine = new Set((await db.notificationRead.findMany({ where: { userId: user.id } })).map((r: any) => r.notificationId));
+        for (const n of all) if (!n.isRead && !mine.has(n.id))
+          await db.notificationRead.create({ data: { userId: user.id, notificationId: n.id } });
         return NextResponse.json({ ok: true });
       }
       case "markNotificationRead": {
         if (!need("notifications")) return err("Not allowed.", 403);
         const p = z.object({ id: z.string().min(1) }).parse(payload);
-        await db.notification.updateMany({ where: { id: p.id, restaurantId: RID }, data: { isRead: true } });
+        const exists = await db.notificationRead.findMany({ where: { userId: user.id, notificationId: p.id } });
+        if (!exists.length) await db.notificationRead.create({ data: { userId: user.id, notificationId: p.id } });
         return NextResponse.json({ ok: true });
       }
       case "holdOrder": {

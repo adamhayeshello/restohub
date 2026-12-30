@@ -17,7 +17,7 @@ function Customers() {
   const [f, setF] = useState({ name: "", phone: "", email: "", notes: "" });
   const open = (c: any) => { setF({ name: c?.name || "", phone: c?.phone || "", email: c?.email || "", notes: c?.notes || "" }); c ? setEditing(c) : setAdding(true); };
   const customers = (data?.customers || []).filter((c: any) => c.name.toLowerCase().includes(q.toLowerCase()) || (c.phone || "").includes(q));
-  const stats = (c: any) => { const os = (data?.orders || []).filter((o: any) => o.customerId === c.id && o.status !== "CANCELLED"); return { count: os.length, spent: os.reduce((s: number, o: any) => s + o.total, 0), orders: os }; };
+  const stats = (c: any) => { const os = (data?.orders || []).filter((o: any) => o.customerId === c.id && o.status !== "CANCELLED"); const agg = data?.aggregates?.customerStats?.[c.id]; return { count: agg ? agg.count : os.length, spent: agg ? agg.spent : os.reduce((s: number, o: any) => s + o.total, 0), orders: os }; };
   return (
     <Page title="Customers" sub="Basic customer records with order history"
       actions={<button className={btnPrimary} onClick={() => open(null)}><span className="inline-flex items-center gap-2"><Plus size={16} /> Add Customer</span></button>}>

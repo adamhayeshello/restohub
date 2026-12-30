@@ -4,7 +4,7 @@
 import { useApp } from "@/lib/client";
 import { Page, card, Pill, Pills, Empty } from "@/components/ui";
 import { OrderDetail } from "@/components/orderbits";
-import { fmtPKR } from "@/lib/utils";
+import { fmtPKR, moneySymbol } from "@/lib/utils";
 import { useState } from "react";
 import CountUp from "@/components/reactbits/CountUp";
 
@@ -14,15 +14,16 @@ function Payments() {
   const [selected, setSelected] = useState<any>(null);
   const payments = (data?.payments || []).filter((p: any) => method === "All" || p.method === method.toUpperCase().replace(" ", ""));
   const today = new Date().toDateString();
-  const collectedToday = (data?.payments || []).filter((p: any) => new Date(p.createdAt).toDateString() === today).reduce((s: number, p: any) => s + (p.isRefund ? -p.amount : p.amount), 0);
-  const outstanding = (data?.orders || []).filter((o: any) => o.status !== "CANCELLED").reduce((s: number, o: any) => s + Math.max(0, o.total - o.paidAmount), 0);
+  const agg: any = data?.aggregates?.dashboard;
+  const collectedToday = agg ? agg.collectedToday : (data?.payments || []).filter((p: any) => new Date(p.createdAt).toDateString() === today).reduce((s: number, p: any) => s + (p.isRefund ? -p.amount : p.amount), 0);
+  const outstanding = agg ? agg.outstanding : (data?.orders || []).filter((o: any) => o.status !== "CANCELLED").reduce((s: number, o: any) => s + Math.max(0, o.total - o.paidAmount), 0);
   const unpaid = (data?.orders || []).filter((o: any) => o.status !== "CANCELLED" && o.paymentStatus !== "PAID");
   return (
     <Page title="Payments" sub="Manual payment recording · partial payments stay in sync · refunds need Owner/Manager">
       <div className="grid gap-4 sm:grid-cols-3">
-        {[["Collected Today", collectedToday], ["Outstanding Balance", outstanding], ["Unpaid / Partial Orders", unpaid.length]].map(([k, v]: any) => (
+        {[["Collected Today", collectedToday], ["Outstanding Balance", outstanding], ["Unpaid / Partial Orders", agg ? agg.unpaidCount : unpaid.length]].map(([k, v]: any) => (
           <div key={k} className={`${card} p-5`}><p className="text-xs font-bold uppercase tracking-wide opacity-60">{k}</p>
-            <p className="mt-2 text-3xl font-extrabold">{k.includes("Orders") ? <CountUp to={v} /> : <CountUp to={v} prefix="Rs. " />}</p></div>
+            <p className="mt-2 text-3xl font-extrabold">{k.includes("Orders") ? <CountUp to={v} /> : <CountUp to={v} prefix={moneySymbol()} />}</p></div>
         ))}
       </div>
       {unpaid.length > 0 && (

@@ -6,6 +6,7 @@ import { Page, card, Pill, Pills, Empty, btnPrimary } from "@/components/ui";
 import { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { ChefHat, Clock } from "lucide-react";
+import { fmtPKR } from "@/lib/utils";
 
 function Kitchen() {
   const { data, act, toast, refresh } = useApp();
@@ -35,7 +36,7 @@ function Kitchen() {
                   <ChefHat size={15} /> {o.channel === "DINE_IN" ? `Table ${o.table?.name || "—"}` : "Takeaway"}
                   <span className={`inline-flex items-center gap-1 font-bold ${mins >= 20 ? "text-red-600" : mins >= 12 ? "text-amber-600" : ""}`}><Clock size={14} /> {mins} min</span>
                 </p>
-                <p className="mt-1 text-xs font-semibold">{o.paymentStatus === "PAID" ? <span className="text-emerald-700">Paid</span> : <span className="text-red-600">Payment due Rs. {Math.round(o.total - o.paidAmount).toLocaleString()}</span>}</p>
+                <p className="mt-1 text-xs font-semibold">{o.paymentStatus === "PAID" ? <span className="text-emerald-700">Paid</span> : <span className="text-red-600">Payment due {fmtPKR(o.total - o.paidAmount)}</span>}</p>
                 <div className="mt-3 space-y-2">
                   {items.map((it: any) => (
                     <div key={it.id} className="flex items-center justify-between gap-2 rounded-xl bg-amber-50 dark:bg-white/5 px-3 py-2.5">
@@ -43,7 +44,7 @@ function Kitchen() {
                         <p className="text-xs opacity-60">{it.station}{it.note ? " · " + it.note : ""}</p></div>
                       {it.status === "READY" ? <Pill value="READY" /> : (
                         <button className="shrink-0 rounded-xl bg-amber-600 px-3 py-2 text-xs font-bold text-white hover:bg-amber-700"
-                          onClick={async () => { try { await act("advanceItem", { itemId: it.id }); toast(it.nameSnapshot + (it.status === "QUEUED" ? " started" : " ready")); } catch {} }}>
+                          onClick={async () => { const next = it.status === "QUEUED" ? "PREPARING" : "READY"; try { await act("advanceItem", { itemId: it.id }, { optimistic: (d: any) => ({ ...d, orders: (d.orders || []).map((x: any) => x.id !== o.id ? x : { ...x, status: next === "PREPARING" && x.status === "CONFIRMED" ? "PREPARING" : x.status, items: x.items.map((y: any) => y.id === it.id ? { ...y, status: next } : y) }) }) }); toast(it.nameSnapshot + (it.status === "QUEUED" ? " started" : " ready")); } catch {} }}>
                           {it.status === "QUEUED" ? "Start" : "Ready ✓"}
                         </button>
                       )}
@@ -51,10 +52,10 @@ function Kitchen() {
                   ))}
                 </div>
                 {station === "All" && (o.status === "READY" ? (
-                  <button className="mt-4 w-full rounded-2xl bg-emerald-600 px-4 py-3 font-bold text-white hover:bg-emerald-700" onClick={async () => { try { await act("advanceOrder", { orderId: o.id, complete: true }); toast("Order " + o.number + " completed" + (o.paymentStatus !== "PAID" ? " — payment balance stays due" : "")); } catch {} }}>
+                  <button className="mt-4 w-full rounded-2xl bg-emerald-600 px-4 py-3 font-bold text-white hover:bg-emerald-700" onClick={async () => { try { await act("advanceOrder", { orderId: o.id, complete: true }, { optimistic: (d: any) => ({ ...d, orders: (d.orders || []).map((x: any) => x.id === o.id ? { ...x, status: "COMPLETED" } : x) }) }); toast("Order " + o.number + " completed" + (o.paymentStatus !== "PAID" ? " — payment balance stays due" : "")); } catch {} }}>
                     Serve &amp; Complete Order ✓</button>
                 ) : (
-                  <button className={`${btnPrimary} mt-4 w-full`} onClick={async () => { try { await act("advanceOrder", { orderId: o.id }); toast(o.status === "CONFIRMED" ? "Order started" : "Order ready"); } catch {} }}>
+                  <button className={`${btnPrimary} mt-4 w-full`} onClick={async () => { const next = o.status === "CONFIRMED" ? "PREPARING" : "READY"; try { await act("advanceOrder", { orderId: o.id }, { optimistic: (d: any) => ({ ...d, orders: (d.orders || []).map((x: any) => x.id === o.id ? { ...x, status: next, items: x.items.map((y: any) => ({ ...y, status: next === "READY" ? "READY" : y.status === "QUEUED" ? "PREPARING" : y.status })) } : x) }) }); toast(o.status === "CONFIRMED" ? "Order started" : "Order ready"); } catch {} }}>
                     {o.status === "CONFIRMED" ? "Start Whole Order" : "Mark Whole Order Ready"}</button>
                 ))}
               </motion.div>

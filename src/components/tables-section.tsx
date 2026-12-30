@@ -32,7 +32,7 @@ export default function TablesSection() {
   const setStatus = async (table: any, status: string) => {
     setBusy(table.id + status);
     try {
-      await act("setTableStatus", { id: table.id, status });
+      await act("setTableStatus", { id: table.id, status }, { optimistic: (d: any) => ({ ...d, tables: (d.tables || []).map((t: any) => t.id === table.id ? { ...t, status } : t) }) });
       toast(table.name + " → " + (status === "OCCUPIED" ? "BUSY" : status));
     } catch { /* act() already shows the error toast */ }
     finally { setBusy(""); }
